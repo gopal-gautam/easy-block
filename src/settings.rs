@@ -38,6 +38,9 @@ pub struct Settings {
     pub version: u32,
     pub entries: Vec<Entry>,
     pub audit: AuditState,
+    /// Set when the existing file could not be read or backed up; `save` refuses to write.
+    #[serde(skip)]
+    pub save_blocked: bool,
 }
 
 impl Default for Settings {
@@ -46,6 +49,7 @@ impl Default for Settings {
             version: 1,
             entries: Vec::new(),
             audit: AuditState::default(),
+            save_blocked: false,
         }
     }
 }
@@ -66,17 +70,36 @@ impl Settings {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return (Settings::default(), None);
             }
-            Err(_) => return (Settings::default(), Some(back_up(path))),
+            // Invalid UTF-8 means the content is corrupt: handled like a parse error.
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                return recover(path);
+            }
+            Err(e) => {
+                return (
+                    Settings {
+                        save_blocked: true,
+                        ..Settings::default()
+                    },
+                    Some(format!(
+                        "Settings file could not be read ({e}). Changes will not be saved until Easy Block is restarted."
+                    )),
+                );
+            }
         };
         match serde_json::from_str::<Settings>(&text) {
             Ok(s) => (s, None),
-            Err(_) => (Settings::default(), Some(back_up(path))),
+            Err(_) => recover(path),
         }
     }
 
     /// Atomically saves settings (write `.tmp`, then rename over the target).
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
         use anyhow::Context;
+        if self.save_blocked {
+            anyhow::bail!(
+                "Settings are not being saved because the existing settings file could not be read or backed up."
+            );
+        }
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         }
@@ -97,12 +120,35 @@ fn sibling(path: &Path, ext: &str) -> PathBuf {
 }
 
 /// Moves an unreadable settings file aside (overwriting any older backup).
-fn back_up(path: &Path) -> String {
+fn back_up(path: &Path) -> std::io::Result<()> {
     let bak = sibling(path, "bak");
     if std::fs::rename(path, &bak).is_err() {
-        let _ = std::fs::copy(path, &bak);
+        std::fs::copy(path, &bak)?;
     }
-    "Settings file was unreadable; a backup was saved as settings.json.bak.".to_string()
+    Ok(())
+}
+
+/// Handles a corrupt file: back it up, or block saves if that fails.
+fn recover(path: &Path) -> (Settings, Option<String>) {
+    match back_up(path) {
+        Ok(()) => (
+            Settings::default(),
+            Some(
+                "Settings file was unreadable; a backup was saved as settings.json.bak."
+                    .to_string(),
+            ),
+        ),
+        Err(_) => (
+            Settings {
+                save_blocked: true,
+                ..Settings::default()
+            },
+            Some(
+                "Settings file was unreadable and could not be backed up. Changes will not be saved until it is fixed or removed."
+                    .to_string(),
+            ),
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -130,7 +176,38 @@ mod tests {
                 enabled_by_us: true,
                 prior_flags: Some(2),
             },
+            save_blocked: false,
         }
+    }
+
+    #[test]
+    fn read_error_blocks_saves() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        std::fs::create_dir(&p).unwrap();
+        let (s, warn) = Settings::load(&p);
+        assert!(s.save_blocked);
+        assert!(warn
+            .unwrap()
+            .starts_with("Settings file could not be read ("));
+        assert!(s.save(&p).is_err());
+        assert!(p.is_dir());
+    }
+
+    #[test]
+    fn backup_failure_blocks_saves() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        std::fs::write(&p, "{not json").unwrap();
+        std::fs::create_dir(dir.path().join("settings.json.bak")).unwrap();
+        let (s, warn) = Settings::load(&p);
+        assert!(s.save_blocked);
+        assert_eq!(
+            warn.as_deref(),
+            Some("Settings file was unreadable and could not be backed up. Changes will not be saved until it is fixed or removed.")
+        );
+        assert!(s.save(&p).is_err());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "{not json");
     }
 
     #[test]
