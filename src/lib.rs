@@ -1,5 +1,7 @@
 //! Easy Block: simple per-app network permissions for Windows.
 
+pub mod firewall;
+pub mod model;
 pub mod net;
 
 /// Starts the GUI.
