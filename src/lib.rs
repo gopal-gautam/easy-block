@@ -3,6 +3,7 @@
 pub mod firewall;
 pub mod model;
 pub mod net;
+pub mod service;
 pub mod settings;
 
 /// Starts the GUI.
