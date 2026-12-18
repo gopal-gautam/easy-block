@@ -1,0 +1,64 @@
+[package]
+name = "easy-block"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+description = "Simple per-app network permissions for Windows: allow, home network only, or block."
+repository = "https://github.com/gopal-gautam/easy-block"
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+keywords = ["firewall", "windows", "network", "privacy", "gui"]
+categories = ["gui", "network-programming"]
+
+[lib]
+name = "easy_block"
+path = "src/lib.rs"
+
+[[bin]]
+name = "easy-block"
+path = "src/main.rs"
+# The bin test harness would inherit the requireAdministrator manifest and fail to launch
+# without elevation; all tests live in the library.
+test = false
+
+[dependencies]
+eframe = "0.38"
+rfd = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+quick-xml = "0.42"
+log = "0.4"
+anyhow = "1"
+thiserror = "2"
+
+[dependencies.windows]
+version = "0.101"
+features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+    "Win32_NetworkManagement_WindowsFirewall",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinSock",
+    "Win32_System_Threading",
+    "Win32_System_EventLog",
+    "Win32_Security",
+    "Win32_Security_Authentication_Identity",
+    "Win32_Storage_FileSystem",
+    "Win32_System_SystemServices",
+]
+
+[build-dependencies]
+embed-resource = "3"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = true
+strip = true
+
+[lints.cargo]
+# Dependencies are declared up front and consumed by later modules.
+unused_dependencies = "allow"
