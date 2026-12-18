@@ -65,7 +65,7 @@ ships (license, docs, contribution guides, CI, releases).
 - **Private ("home network") ranges** treated as LAN:
   - IPv4: `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`
     (link-local), `127.0.0.0/8` (loopback), `224.0.0.0/4` (multicast — needed
-    for camera discovery), `255.255.255.255` (broadcast), `0.0.0.0`.
+    for camera discovery), `255.255.255.255` (broadcast), `0.0.0.0/8` ("this network", non-routable).
   - IPv6: `::1`, `fe80::/10` (link-local), `fc00::/7` (ULA), `ff00::/8`
     (multicast), `::`.
   - `100.64.0.0/10` (CGNAT / Tailscale) is treated as **Internet**. Builder's

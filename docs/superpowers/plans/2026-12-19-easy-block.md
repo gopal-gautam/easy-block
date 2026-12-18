@@ -17,7 +17,7 @@
 - Firewall `Grouping` = `Easy Block`. Description prefix = `easyblock:v1;`. Only rules matching **both** are ever modified or deleted.
 - Never create a rule with an empty or non-existent `ApplicationName`.
 - Mode labels in UI: "Allowed", "Home network only", "Blocked". Scope labels: "This PC", "Home network", "Internet".
-- Home ranges (never blocked by *Home network only*): IPv4 `0.0.0.0/32`, `10.0.0.0/8`, `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.168.0.0/16`, `224.0.0.0/4`, `255.255.255.255/32`; IPv6 `::/128`, `::1/128`, `fc00::/7`, `fe80::/10`, `ff00::/8`. Everything else (incl. `100.64.0.0/10`, `2000::/3`) is Internet.
+- Home ranges (never blocked by *Home network only*): IPv4 `0.0.0.0/8`, `10.0.0.0/8`, `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.168.0.0/16`, `224.0.0.0/4`, `255.255.255.255/32`; IPv6 `::/128`, `::1/128`, `fc00::/7`, `fe80::/10`, `ff00::/8`. Everything else (incl. `100.64.0.0/10`, `2000::/3`) is Internet.
 - Settings + log live in `%ProgramData%\EasyBlock\` (`settings.json`, `easy-block.log`).
 - Exe embeds a `requireAdministrator` manifest. If not elevated anyway → read-only mode with banner.
 - Easy Block makes no network connections of its own.
