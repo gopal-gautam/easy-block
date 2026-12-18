@@ -22,3 +22,12 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
       - run: cargo build --release
+      - name: Verify admin manifest is embedded
+        shell: pwsh
+        run: |
+          $bytes = [System.IO.File]::ReadAllBytes("target/release/easy-block.exe")
+          $text = [System.Text.Encoding]::GetEncoding(28591).GetString($bytes)
+          if (-not $text.Contains("requireAdministrator")) {
+            Write-Error "requireAdministrator manifest missing from easy-block.exe"
+            exit 1
+          }
