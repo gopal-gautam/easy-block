@@ -23,6 +23,16 @@ impl FakeFirewall {
             removes: Cell::new(0),
         }
     }
+
+    /// Seeds a rule Easy Block created for `spec` whose program was later
+    /// edited outside Easy Block. Not counted as an add.
+    pub fn insert_tampered(&self, spec: &RuleSpec) {
+        self.rules.borrow_mut().push(ExistingRule {
+            name: rule_name(spec),
+            spec: spec.clone(),
+            tampered: true,
+        });
+    }
 }
 
 impl Default for FakeFirewall {
@@ -45,6 +55,7 @@ impl FirewallBackend for FakeFirewall {
         self.rules.borrow_mut().push(ExistingRule {
             name: rule_name(spec),
             spec: spec.clone(),
+            tampered: false,
         });
         Ok(())
     }

@@ -13,7 +13,7 @@ use anyhow::{bail, Context};
 use std::ffi::OsString;
 use std::marker::PhantomData;
 use std::os::windows::ffi::OsStringExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use windows::core::{Interface, BSTR, HRESULT, HSTRING};
 use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, VARIANT_TRUE};
 use windows::Win32::NetworkManagement::WindowsFirewall::{
@@ -183,7 +183,16 @@ fn ownership(rule: &INetFwRule) -> anyhow::Result<Option<(Mode, PathBuf)>> {
     }
 }
 
-/// Converts a firewall rule into an [`ExistingRule`] if it is one of ours and unedited.
+/// True if a rule's actual program (`ApplicationName`, possibly with `%VAR%`s)
+/// is empty or is not the program its description names. An empty program
+/// would make the rule apply to every app.
+fn is_tampered(actual_app_name: &str, desc_path: &Path) -> bool {
+    actual_app_name.trim().is_empty()
+        || path_key(&expand_env(actual_app_name)) != path_key(desc_path)
+}
+
+/// Converts a firewall rule into an [`ExistingRule`] if it is one of ours.
+/// Rules edited outside Easy Block are returned with `tampered = true`.
 fn managed_rule(rule: &INetFwRule) -> anyhow::Result<Option<ExistingRule>> {
     let Some((mode, path)) = ownership(rule)? else {
         return Ok(None);
@@ -192,12 +201,13 @@ fn managed_rule(rule: &INetFwRule) -> anyhow::Result<Option<ExistingRule>> {
     unsafe {
         let name = text(rule.Name()?);
         let app = text(rule.ApplicationName()?);
-        if path_key(&expand_env(&app)) != path_key(&path) {
+        let mut tampered = is_tampered(&app, &path);
+        if tampered {
             log::warn!(
-                "ignoring rule {name:?}: its program {app:?} was changed from {:?}",
+                "rule {name:?} was edited outside Easy Block: its program is {app:?}, \
+                 expected {:?}; it will be replaced",
                 path.display().to_string()
             );
-            return Ok(None);
         }
         let dir = rule.Direction()?;
         let direction = if dir == NET_FW_RULE_DIR_OUT {
@@ -205,7 +215,10 @@ fn managed_rule(rule: &INetFwRule) -> anyhow::Result<Option<ExistingRule>> {
         } else if dir == NET_FW_RULE_DIR_IN {
             Direction::Inbound
         } else {
-            return Ok(None);
+            // Not a direction Easy Block writes: treat as tampered so it is removed.
+            log::warn!("rule {name:?} has unknown direction {}", dir.0);
+            tampered = true;
+            Direction::Outbound
         };
         Ok(Some(ExistingRule {
             name,
@@ -214,6 +227,7 @@ fn managed_rule(rule: &INetFwRule) -> anyhow::Result<Option<ExistingRule>> {
                 mode,
                 direction,
             },
+            tampered,
         }))
     }
 }
@@ -333,7 +347,22 @@ impl FirewallBackend for ComFirewall {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
+
+    #[test]
+    fn tamper_decision() {
+        let curl = Path::new(r"C:\Windows\System32\curl.exe");
+        assert!(is_tampered("", curl));
+        assert!(is_tampered("  ", curl));
+        assert!(is_tampered(r"C:\Other\curl.exe", curl));
+        assert!(!is_tampered(r"c:\windows\SYSTEM32\CURL.EXE", curl));
+        assert!(!is_tampered(r"C:/Windows/System32/curl.exe", curl));
+        let root = std::env::var("SystemRoot").unwrap();
+        let curl_here = Path::new(&root).join(r"System32\curl.exe");
+        assert!(!is_tampered(r"%SystemRoot%\System32\curl.exe", &curl_here));
+        if path_key(Path::new(&root)) == r"c:\windows" {
+            assert!(!is_tampered(r"%SystemRoot%\System32\curl.exe", curl));
+        }
+    }
 
     fn spec(path: &str, mode: Mode) -> RuleSpec {
         RuleSpec {

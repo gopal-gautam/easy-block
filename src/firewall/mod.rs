@@ -11,7 +11,12 @@ use crate::model::RuleSpec;
 pub struct ExistingRule {
     /// The rule's actual name; always use this when removing it.
     pub name: String,
+    /// What the rule's description says it is (Easy Block wrote it).
     pub spec: RuleSpec,
+    /// The rule's actual program is empty or differs from `spec.app_path`
+    /// (edited outside Easy Block). Such a rule is always removed, never kept
+    /// or imported.
+    pub tampered: bool,
 }
 
 /// Everything the service needs from the firewall.

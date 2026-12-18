@@ -79,14 +79,15 @@ fn key_of(spec: &RuleSpec) -> RuleKey {
 }
 
 /// Compares on `(path_key, mode, direction)`. Duplicate existing rules beyond
-/// the first match are removed.
+/// the first match are removed, and so is every tampered rule (it never
+/// satisfies a desired spec; a correct one is added in its place).
 pub fn diff(desired: &[RuleSpec], existing: &[ExistingRule]) -> Diff {
     let wanted: HashSet<RuleKey> = desired.iter().map(key_of).collect();
     let mut kept: HashSet<RuleKey> = HashSet::new();
     let mut remove = Vec::new();
     for rule in existing {
         let k = key_of(&rule.spec);
-        if wanted.contains(&k) && kept.insert(k) {
+        if !rule.tampered && wanted.contains(&k) && kept.insert(k) {
             continue;
         }
         remove.push(rule.name.clone());
@@ -331,7 +332,8 @@ impl<B: FirewallBackend> Service<B> {
         let mut order: Vec<String> = Vec::new();
         let mut found: HashMap<String, (PathBuf, Mode)> = HashMap::new();
         for rule in existing {
-            if rule.spec.mode == Mode::Allowed {
+            // A tampered rule no longer says what it blocks; don't trust it.
+            if rule.tampered || rule.spec.mode == Mode::Allowed {
                 continue;
             }
             let key = path_key(&rule.spec.app_path);
@@ -434,6 +436,7 @@ mod tests {
         ExistingRule {
             name: rule_name(&s),
             spec: s,
+            tampered: false,
         }
     }
 
@@ -768,8 +771,88 @@ mod tests {
             rules.push(ExistingRule {
                 name: rule_name(&sp),
                 spec: sp,
+                tampered: false,
             });
         }
+    }
+
+    fn app_entry(path: &Path, mode: Mode) -> Entry {
+        Entry {
+            kind: EntryKind::App,
+            path: path.to_path_buf(),
+            mode,
+            known_exes: vec![],
+        }
+    }
+
+    #[test]
+    fn tampered_rule_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = mk_exe(dir.path(), "app.exe");
+        let mut s = svc(dir.path());
+        s.settings_mut()
+            .entries
+            .push(app_entry(&exe, Mode::HomeOnly));
+        let out = spec(&exe.to_string_lossy(), Mode::HomeOnly, Direction::Outbound);
+        s.backend.insert_tampered(&out);
+
+        s.startup().unwrap();
+        assert_eq!(s.backend.removes.get(), 1);
+        assert_eq!(s.backend.adds.get(), 2);
+        {
+            let rules = s.backend.rules.borrow();
+            assert_eq!(rules.len(), 2);
+            assert!(rules.iter().all(|r| !r.tampered));
+            assert!(rules.iter().any(|r| r.spec == out));
+        }
+        assert_eq!(s.entries().len(), 1);
+
+        let calls = (s.backend.adds.get(), s.backend.removes.get());
+        s.startup().unwrap();
+        assert_eq!((s.backend.adds.get(), s.backend.removes.get()), calls);
+    }
+
+    #[test]
+    fn diff_never_keeps_tampered() {
+        let desired = vec![spec("C:\\A\\x.exe", Mode::Blocked, Direction::Outbound)];
+        let mut ex = existing("C:\\A\\x.exe", Mode::Blocked, Direction::Outbound);
+        ex.tampered = true;
+        let d = diff(&desired, &[ex.clone()]);
+        assert_eq!(d.remove, vec![ex.name]);
+        assert_eq!(d.add, desired);
+    }
+
+    #[test]
+    fn tampered_rule_removed_by_remove_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = mk_exe(dir.path(), "app.exe");
+        let mut s = svc(dir.path());
+        s.add_app(&exe, Mode::Blocked).unwrap();
+        let other = dir.path().join("other.exe");
+        s.backend.insert_tampered(&spec(
+            &other.to_string_lossy(),
+            Mode::HomeOnly,
+            Direction::Inbound,
+        ));
+        assert_eq!(s.remove_all_rules().unwrap(), 3);
+        assert!(s.backend.rules.borrow().is_empty());
+    }
+
+    #[test]
+    fn tampered_rule_not_imported_as_orphan() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = mk_exe(dir.path(), "app.exe");
+        let mut s = svc(dir.path());
+        for sp in both(&exe.to_string_lossy(), Mode::Blocked) {
+            s.backend.insert_tampered(&sp);
+        }
+        let notices = s.startup().unwrap();
+        assert!(s.entries().is_empty());
+        assert!(notices.is_empty(), "{notices:?}");
+        // Unwanted (no entry) and tampered: both removed, nothing added.
+        assert_eq!(s.backend.removes.get(), 2);
+        assert_eq!(s.backend.adds.get(), 0);
+        assert!(s.backend.rules.borrow().is_empty());
     }
 
     #[test]
