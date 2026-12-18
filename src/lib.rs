@@ -3,6 +3,7 @@
 pub mod elevation;
 pub mod firewall;
 pub mod model;
+pub mod monitor;
 pub mod net;
 pub mod service;
 pub mod settings;
