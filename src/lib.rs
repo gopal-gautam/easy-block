@@ -1,5 +1,6 @@
 //! Easy Block: simple per-app network permissions for Windows.
 
+pub mod elevation;
 pub mod firewall;
 pub mod model;
 pub mod net;

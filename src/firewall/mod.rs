@@ -1,5 +1,6 @@
 //! Windows Firewall integration.
 
+pub mod com;
 pub mod fake;
 pub mod naming;
 
