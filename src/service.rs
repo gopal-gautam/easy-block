@@ -44,16 +44,14 @@ pub fn desired_rules(entries: &[Entry]) -> Vec<RuleSpec> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for e in entries {
-        if e.mode == Mode::Allowed {
-            continue;
-        }
         let paths: Vec<&PathBuf> = match e.kind {
             EntryKind::App => vec![&e.path],
             EntryKind::Folder => e.known_exes.iter().collect(),
         };
         for p in paths {
             for direction in [Direction::Outbound, Direction::Inbound] {
-                if seen.insert((path_key(p), direction)) {
+                // Allowed entries claim their programs too (but emit no rules).
+                if seen.insert((path_key(p), direction)) && e.mode != Mode::Allowed {
                     out.push(RuleSpec {
                         app_path: p.clone(),
                         mode: e.mode,
@@ -99,6 +97,15 @@ pub fn diff(desired: &[RuleSpec], existing: &[ExistingRule]) -> Diff {
         .cloned()
         .collect();
     Diff { add, remove }
+}
+
+/// True if `inner` is `outer` or lies below it (component boundary, so
+/// `c:\x` does not contain `c:\xy`). Both are `path_key`s.
+fn is_within(inner: &str, outer: &str) -> bool {
+    inner == outer
+        || inner
+            .strip_prefix(outer)
+            .is_some_and(|rest| rest.starts_with('\\'))
 }
 
 fn display_name(p: &Path) -> String {
@@ -166,6 +173,16 @@ impl<B: FirewallBackend> Service<B> {
         }
     }
 
+    /// `path_key`s of every App entry.
+    fn app_keys(&self) -> HashSet<String> {
+        self.settings
+            .entries
+            .iter()
+            .filter(|e| e.kind == EntryKind::App)
+            .map(|e| path_key(&e.path))
+            .collect()
+    }
+
     fn covered(&self, key: &str) -> bool {
         self.settings.entries.iter().any(|e| {
             path_key(&e.path) == key
@@ -195,15 +212,23 @@ impl<B: FirewallBackend> Service<B> {
             bail!("Folder not found");
         }
         let key = path_key(dir);
-        if self
+        for e in self
             .settings
             .entries
             .iter()
-            .any(|e| e.kind == EntryKind::Folder && path_key(&e.path) == key)
+            .filter(|e| e.kind == EntryKind::Folder)
         {
-            bail!("Already in the list");
+            let other = path_key(&e.path);
+            if other == key {
+                bail!("Already in the list");
+            }
+            if is_within(&key, &other) || is_within(&other, &key) {
+                bail!("Overlaps with a folder already in the list");
+            }
         }
-        let known_exes = scan_folder(dir);
+        let app_keys = self.app_keys();
+        let mut known_exes = scan_folder(dir);
+        known_exes.retain(|p| !app_keys.contains(&path_key(p)));
         let n = known_exes.len();
         self.settings.entries.push(Entry {
             kind: EntryKind::Folder,
@@ -342,6 +367,7 @@ impl<B: FirewallBackend> Service<B> {
     /// left untouched so its rules stay.
     fn refresh_folders(&mut self) -> Vec<String> {
         let mut notices = Vec::new();
+        let app_keys = self.app_keys();
         for e in self
             .settings
             .entries
@@ -357,7 +383,8 @@ impl<B: FirewallBackend> Service<B> {
                 });
                 continue;
             }
-            let scanned = scan_folder(&e.path);
+            let mut scanned = scan_folder(&e.path);
+            scanned.retain(|p| !app_keys.contains(&path_key(p)));
             let old: HashSet<String> = e.known_exes.iter().map(|p| path_key(p)).collect();
             let new = scanned
                 .iter()
@@ -486,6 +513,81 @@ mod tests {
             .iter()
             .filter(|r| path_key(&r.app_path) == "c:\\b.exe")
             .all(|r| r.mode == Mode::Blocked));
+    }
+
+    #[test]
+    fn allowed_entry_claims_first() {
+        let entries = vec![
+            Entry {
+                kind: EntryKind::App,
+                path: "C:\\X\\a.exe".into(),
+                mode: Mode::Allowed,
+                known_exes: vec![],
+            },
+            Entry {
+                kind: EntryKind::Folder,
+                path: "C:\\X".into(),
+                mode: Mode::Blocked,
+                known_exes: vec!["c:\\x\\A.exe".into(), "C:\\X\\b.exe".into()],
+            },
+        ];
+        let rules = desired_rules(&entries);
+        assert_eq!(rules.len(), 2);
+        assert!(rules
+            .iter()
+            .all(|r| path_key(&r.app_path) == "c:\\x\\b.exe"));
+    }
+
+    #[test]
+    fn allowed_app_inside_new_folder_stays_allowed() {
+        let dir = tempfile::tempdir().unwrap();
+        let x = dir.path().join("X");
+        let a = mk_exe(&x, "a.exe");
+        mk_exe(&x, "b.exe");
+        let mut s = svc(dir.path());
+        s.add_app(&a, Mode::Allowed).unwrap();
+        assert_eq!(s.add_folder(&x, Mode::Blocked).unwrap(), 1);
+        assert_eq!(s.entries()[1].known_exes.len(), 1);
+        {
+            let rules = s.backend.rules.borrow();
+            assert_eq!(rules.len(), 2);
+            assert!(rules
+                .iter()
+                .all(|r| path_key(&r.spec.app_path).ends_with("b.exe")));
+        }
+        // Rescan keeps a.exe out too.
+        s.rescan().unwrap();
+        assert_eq!(s.entries()[1].known_exes.len(), 1);
+        assert_eq!(s.backend.rules.borrow().len(), 2);
+    }
+
+    #[test]
+    fn nested_folder_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let x = dir.path().join("X");
+        let sub = x.join("sub");
+        mk_exe(&sub, "s.exe");
+        let xy = dir.path().join("XY");
+        mk_exe(&xy, "y.exe");
+        let mut s = svc(dir.path());
+        s.add_folder(&x, Mode::Blocked).unwrap();
+        let err = s.add_folder(&sub, Mode::HomeOnly).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Overlaps with a folder already in the list"
+        );
+        s.remove_entry(0).unwrap();
+        s.add_folder(&sub, Mode::HomeOnly).unwrap();
+        let err = s.add_folder(&x, Mode::Blocked).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Overlaps with a folder already in the list"
+        );
+        // Shared name prefix is not an overlap.
+        s.remove_entry(0).unwrap();
+        s.add_folder(&x, Mode::Blocked).unwrap();
+        s.add_folder(&xy, Mode::Blocked).unwrap();
+        assert_eq!(s.entries().len(), 2);
     }
 
     #[test]
