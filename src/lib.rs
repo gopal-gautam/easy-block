@@ -1,5 +1,7 @@
 //! Easy Block: simple per-app network permissions for Windows.
 
+pub mod net;
+
 /// Starts the GUI.
 pub fn run() -> anyhow::Result<()> {
     eframe::run_ui_native(
