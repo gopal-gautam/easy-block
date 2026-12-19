@@ -30,16 +30,48 @@ pub fn run() -> anyhow::Result<()> {
         return Ok(());
     };
     logging::init(&settings::default_dir());
-    let options = eframe::NativeOptions {
+    eframe::run_native(
+        "Easy Block",
+        native_options(),
+        Box::new(|_cc| Ok(Box::new(app::EasyBlockApp::new()))),
+    )
+    .map_err(|e| anyhow::anyhow!("failed to run window: {e}"))
+}
+
+/// Window options. Graphics use DirectX 12 with OpenGL as fallback, never Vulkan:
+/// some older Intel Vulkan drivers (igvk64.dll) crash before the window appears.
+/// Setting the `WGPU_BACKEND` environment variable still overrides this.
+pub fn native_options() -> eframe::NativeOptions {
+    use eframe::egui_wgpu::{wgpu::Backends, WgpuSetupCreateNew};
+
+    let mut setup = WgpuSetupCreateNew::without_display_handle();
+    setup.instance_descriptor.backends =
+        Backends::from_env().unwrap_or(Backends::DX12 | Backends::GL);
+
+    let mut options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([900.0, 600.0])
             .with_min_inner_size([700.0, 420.0]),
         ..Default::default()
     };
-    eframe::run_native(
-        "Easy Block",
-        options,
-        Box::new(|_cc| Ok(Box::new(app::EasyBlockApp::new()))),
-    )
-    .map_err(|e| anyhow::anyhow!("failed to run window: {e}"))
+    options.wgpu_options.wgpu_setup = setup.into();
+    options
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui_wgpu::{wgpu::Backends, WgpuSetup};
+
+    #[test]
+    fn default_graphics_backends_exclude_vulkan() {
+        std::env::remove_var("WGPU_BACKEND");
+        let WgpuSetup::CreateNew(setup) = native_options().wgpu_options.wgpu_setup else {
+            panic!("expected a CreateNew wgpu setup");
+        };
+        let backends = setup.instance_descriptor.backends;
+        assert!(!backends.contains(Backends::VULKAN));
+        assert!(backends.contains(Backends::DX12));
+        assert!(backends.contains(Backends::GL));
+    }
 }
