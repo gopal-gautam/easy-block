@@ -32,7 +32,7 @@
 2. **Missing or corrupt `settings.json`** must not lose protection: corrupt file is renamed `settings.json.bak`, and Easy Block rules found in the firewall are imported back as entries (tests in Tasks 4 and 5).
 3. **Folder entry whose folder was deleted / contains no exes** shows "Missing"/0 programs, removes no unrelated rules, never panics (test in Task 5).
 4. **Processes that can't be opened** (System, protected, exited between listing and lookup) show as `PID <n>` with no path rather than erroring the whole snapshot (test in Task 7).
-5. **Blocked event for a path on an unmapped device** (e.g. network share, `\device\mup\...`) keeps the raw path instead of dropping the event; inbound events use SourceAddress as remote (tests in Task 8).
+5. **Blocked event for a path on an unmapped device** (e.g. network share, `\device\mup\...`) keeps the raw path instead of dropping the event; the remote endpoint is always DestAddress:DestPort, for both directions, because Source fields are the local side (tests in Task 8).
 
 ---
 
@@ -248,7 +248,7 @@
 - Produces (`blocked.rs`):
   - `pub struct BlockedEvent { pub time: String /* "YYYY-MM-DD HH:MM:SS" local */, pub app: PathBuf, pub direction: Direction, pub remote: IpAddr, pub remote_port: u16, pub protocol: u8, pub scope: Scope }`
   - `pub struct DeviceMap(Vec<(String /*\Device\HarddiskVolume3*/, String /*C:*/)>)` — `pub fn current() -> Self` (`QueryDosDeviceW` for A:–Z:), `pub fn from_pairs(..) -> Self`, `pub fn to_dos(&self, device_path: &str) -> PathBuf` (case-insensitive prefix match followed by `\`; no match → raw path).
-  - `pub fn parse_5157(xml: &str, map: &DeviceMap) -> Option<BlockedEvent>` — `quick-xml`; `EventData/Data[@Name]`: `Application`, `Direction` (`%%14592` Inbound, `%%14593` Outbound), `SourceAddress`, `DestAddress`, `DestPort`, `SourcePort`, `Protocol`; `System/TimeCreated/@SystemTime` (UTC ISO) → local time string. Remote = `DestAddress:DestPort` for Outbound, `SourceAddress:SourcePort` for Inbound. Returns `None` if event ID ≠ 5157 or addresses unparsable.
+  - `pub fn parse_5157(xml: &str, map: &DeviceMap) -> Option<BlockedEvent>` — `quick-xml`; `EventData/Data[@Name]`: `Application`, `Direction` (`%%14592` Inbound, `%%14593` Outbound), `SourceAddress`, `DestAddress`, `DestPort`, `SourcePort`, `Protocol`; `System/TimeCreated/@SystemTime` (UTC ISO) → local time string. Remote = `DestAddress:DestPort` in both directions (Source* = local side per Microsoft docs). Returns `None` if event ID ≠ 5157 or addresses unparsable.
   - `pub struct BlockedLog { pub events: VecDeque<BlockedEvent> }` with `pub fn push(&mut self, e)` capped at 2,000 (drop oldest), `clear()`, `pub fn to_csv(&self) -> String` (header `Time,App,Direction,Remote,Port,Where,Protocol`, quote fields containing `,` or `"`).
   - `pub struct Subscription` (holds `EVT_HANDLE`, closes on `Drop`) and `pub fn subscribe(log: Arc<Mutex<BlockedLog>>, repaint: impl Fn() + Send + Sync + 'static) -> anyhow::Result<Subscription>` — `EvtSubscribe` on channel `"Security"`, query `*[System[(EventID=5157) and TimeCreated[timediff(@SystemTime) <= 900000]]]`, flag `EvtSubscribeStartAtOldestRecord`, callback renders XML (`EvtRender`, `EvtRenderEventXml`) → `parse_5157` → push → repaint.
 
