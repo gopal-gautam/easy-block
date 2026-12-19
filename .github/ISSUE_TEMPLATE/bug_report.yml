@@ -1,0 +1,48 @@
+name: Bug report
+description: Something doesn't work as expected
+labels: [bug]
+body:
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      description: "Run `winver` to find it, e.g. Windows 11 23H2 (x64 or ARM)."
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Easy Block version
+      description: Shown in Settings → About, or in the zip file name.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Add app ...
+        2. Set to Home network only
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log excerpt
+      description: Relevant lines from `%ProgramData%\EasyBlock\easy-block.log`. Remove anything private.
+      render: text
+    validations:
+      required: false

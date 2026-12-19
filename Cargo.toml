@@ -62,7 +62,3 @@ tempfile = "3"
 [profile.release]
 lto = true
 strip = true
-
-[lints.cargo]
-# Dependencies are declared up front and consumed by later modules.
-unused_dependencies = "allow"
