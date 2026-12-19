@@ -78,7 +78,7 @@ jobs:
           }
           if ($out.Count -eq 0) { $out = @("See CHANGELOG.md for details.") }
           $out | Out-File -FilePath release-notes.md -Encoding utf8
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           body_path: release-notes.md
           generate_release_notes: false
