@@ -122,7 +122,7 @@ Then delete `%ProgramData%\EasyBlock` if you like. (The `auditpol` line disables
 
 ## Build from source
 
-Requirements: Windows, [Rust](https://rustup.rs/) 1.80 or newer with the MSVC toolchain.
+Requirements: Windows, [Rust](https://rustup.rs/) 1.95 or newer with the MSVC toolchain.
 
 ```powershell
 git clone https://github.com/gopal-gautam/easy-block.git

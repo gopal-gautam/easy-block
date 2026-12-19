@@ -2,7 +2,7 @@
 name = "easy-block"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.95"
 description = "Simple per-app network permissions for Windows: allow, home network only, or block."
 repository = "https://github.com/gopal-gautam/easy-block"
 license = "MIT OR Apache-2.0"
@@ -51,6 +51,7 @@ features = [
     "Win32_Storage_FileSystem",
     "Win32_System_SystemServices",
     "Win32_System_Time",
+    "Win32_UI_WindowsAndMessaging",
 ]
 
 [build-dependencies]

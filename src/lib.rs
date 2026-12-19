@@ -9,10 +9,26 @@ pub mod monitor;
 pub mod net;
 pub mod service;
 pub mod settings;
+pub mod single_instance;
 pub mod ui;
 
 /// Starts the GUI.
 pub fn run() -> anyhow::Result<()> {
+    // Two instances would each hold their own list and delete each other's rules.
+    let Some(_instance) = single_instance::acquire("Global\\EasyBlock")? else {
+        use windows::core::w;
+        use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK};
+        // SAFETY: plain FFI call with static strings and no owner window.
+        unsafe {
+            MessageBoxW(
+                None,
+                w!("Easy Block is already running."),
+                w!("Easy Block"),
+                MB_OK | MB_ICONINFORMATION,
+            );
+        }
+        return Ok(());
+    };
     logging::init(&settings::default_dir());
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
@@ -26,10 +42,4 @@ pub fn run() -> anyhow::Result<()> {
         Box::new(|_cc| Ok(Box::new(app::EasyBlockApp::new()))),
     )
     .map_err(|e| anyhow::anyhow!("failed to run window: {e}"))
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn crate_builds() {}
 }

@@ -68,8 +68,11 @@ pub fn desired_rules(entries: &[Entry]) -> Vec<RuleSpec> {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Diff {
     pub add: Vec<RuleSpec>,
-    /// Names of existing rules to remove (their actual names).
+    /// Names of stale (non-tampered) existing rules to remove.
     pub remove: Vec<String>,
+    /// Names of tampered existing rules to remove. They share names with the
+    /// correct rules, so they must be removed before `add` runs.
+    pub remove_tampered: Vec<String>,
 }
 
 type RuleKey = (String, Mode, Direction);
@@ -85,19 +88,28 @@ pub fn diff(desired: &[RuleSpec], existing: &[ExistingRule]) -> Diff {
     let wanted: HashSet<RuleKey> = desired.iter().map(key_of).collect();
     let mut kept: HashSet<RuleKey> = HashSet::new();
     let mut remove = Vec::new();
+    let mut remove_tampered = Vec::new();
     for rule in existing {
         let k = key_of(&rule.spec);
         if !rule.tampered && wanted.contains(&k) && kept.insert(k) {
             continue;
         }
-        remove.push(rule.name.clone());
+        if rule.tampered {
+            remove_tampered.push(rule.name.clone());
+        } else {
+            remove.push(rule.name.clone());
+        }
     }
     let add = desired
         .iter()
         .filter(|s| !kept.contains(&key_of(s)))
         .cloned()
         .collect();
-    Diff { add, remove }
+    Diff {
+        add,
+        remove,
+        remove_tampered,
+    }
 }
 
 /// True if `inner` is `outer` or lies below it (component boundary, so
@@ -192,7 +204,7 @@ impl<B: FirewallBackend> Service<B> {
     }
 
     pub fn add_app(&mut self, path: &Path, mode: Mode) -> anyhow::Result<()> {
-        if !path.exists() {
+        if !path.is_file() {
             bail!("File not found");
         }
         if self.covered(&path_key(path)) {
@@ -254,6 +266,8 @@ impl<B: FirewallBackend> Service<B> {
             bail!("No such entry");
         }
         self.settings.entries.remove(idx);
+        // An App entry may have been overriding a folder's mode for its exe.
+        self.refresh_folders();
         self.commit()
     }
 
@@ -314,17 +328,36 @@ impl<B: FirewallBackend> Service<B> {
         let desired = desired_rules(&self.settings.entries);
         let existing = self.backend.list_managed()?;
         let d = diff(&desired, &existing);
-        for name in &d.remove {
-            self.backend
-                .remove(name)
-                .with_context(|| format!("removing rule {name}"))?;
+        let mut errors: Vec<String> = Vec::new();
+        // Tampered rules share names with the correct ones: remove them first.
+        // Then add everything missing, then drop stale rules, so a mode change
+        // never leaves a gap. A failure never stops the remaining changes.
+        for name in &d.remove_tampered {
+            if let Err(e) = self.backend.remove(name) {
+                errors.push(format!("removing rule {name}: {e:#}"));
+            }
         }
         for spec in d.add.iter().filter(|s| s.app_path.exists()) {
-            self.backend
-                .add(spec)
-                .with_context(|| format!("adding rule for {}", spec.app_path.display()))?;
+            if let Err(e) = self.backend.add(spec) {
+                errors.push(format!(
+                    "adding rule for {}: {e:#}",
+                    spec.app_path.display()
+                ));
+            }
         }
-        Ok(())
+        for name in &d.remove {
+            if let Err(e) = self.backend.remove(name) {
+                errors.push(format!("removing rule {name}: {e:#}"));
+            }
+        }
+        match errors.len() {
+            0 => Ok(()),
+            n => bail!(
+                "{n} firewall change{} failed: {}",
+                if n == 1 { "" } else { "s" },
+                errors.join("; ")
+            ),
+        }
     }
 
     /// Adds an App entry for each rule-covered program that has no entry.
@@ -368,6 +401,13 @@ impl<B: FirewallBackend> Service<B> {
     /// Updates each folder's `known_exes`; a missing or unreadable folder is
     /// left untouched so its rules stay.
     fn refresh_folders(&mut self) -> Vec<String> {
+        self.refresh_folders_with(scan_folder)
+    }
+
+    /// [`Self::refresh_folders`] with an injectable scanner. A previously
+    /// known exe the scan missed (e.g. an unreadable subdirectory) is kept
+    /// while it still exists as a file; deleted ones are dropped.
+    fn refresh_folders_with(&mut self, scan: impl Fn(&Path) -> Vec<PathBuf>) -> Vec<String> {
         let mut notices = Vec::new();
         let app_keys = self.app_keys();
         for e in self
@@ -385,13 +425,25 @@ impl<B: FirewallBackend> Service<B> {
                 });
                 continue;
             }
-            let mut scanned = scan_folder(&e.path);
+            let mut scanned = scan(&e.path);
             scanned.retain(|p| !app_keys.contains(&path_key(p)));
             let old: HashSet<String> = e.known_exes.iter().map(|p| path_key(p)).collect();
             let new = scanned
                 .iter()
                 .filter(|p| !old.contains(&path_key(p)))
                 .count();
+            let found: HashSet<String> = scanned.iter().map(|p| path_key(p)).collect();
+            let kept: Vec<PathBuf> = e
+                .known_exes
+                .iter()
+                .filter(|p| {
+                    let k = path_key(p);
+                    !found.contains(&k) && !app_keys.contains(&k) && p.is_file()
+                })
+                .cloned()
+                .collect();
+            scanned.extend(kept);
+            scanned.sort_by_key(|p| path_key(p));
             if new > 0 {
                 notices.push(format!(
                     "{new} new program(s) found in {name} \u{2014} now {}",
@@ -818,8 +870,105 @@ mod tests {
         let mut ex = existing("C:\\A\\x.exe", Mode::Blocked, Direction::Outbound);
         ex.tampered = true;
         let d = diff(&desired, &[ex.clone()]);
-        assert_eq!(d.remove, vec![ex.name]);
+        assert_eq!(d.remove_tampered, vec![ex.name]);
+        assert!(d.remove.is_empty());
         assert_eq!(d.add, desired);
+    }
+
+    #[test]
+    fn add_directory_as_app_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = svc(dir.path());
+        let err = s.add_app(dir.path(), Mode::Blocked).unwrap_err();
+        assert_eq!(err.to_string(), "File not found");
+        assert!(s.entries().is_empty());
+    }
+
+    #[test]
+    fn apply_continues_after_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let bad = mk_exe(dir.path(), "bad.exe");
+        let good = mk_exe(dir.path(), "good.exe");
+        let mut s = svc(dir.path());
+        s.settings_mut()
+            .entries
+            .push(app_entry(&bad, Mode::Blocked));
+        s.settings_mut()
+            .entries
+            .push(app_entry(&good, Mode::Blocked));
+        *s.backend.fail_add_for.borrow_mut() = Some(bad.clone());
+        let err = s.startup().unwrap_err().to_string();
+        assert!(err.contains("2 firewall changes failed"), "{err}");
+        assert!(err.contains("bad.exe"), "{err}");
+        let rules = s.backend.rules.borrow();
+        assert_eq!(rules.len(), 2);
+        assert!(rules
+            .iter()
+            .all(|r| path_key(&r.spec.app_path).ends_with("good.exe")));
+    }
+
+    #[test]
+    fn mode_change_adds_before_removing() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = mk_exe(dir.path(), "app.exe");
+        let mut s = svc(dir.path());
+        s.add_app(&exe, Mode::HomeOnly).unwrap();
+        s.backend.log.borrow_mut().clear();
+        s.set_mode(0, Mode::Blocked).unwrap();
+        let log = s.backend.log.borrow();
+        assert_eq!(log.len(), 4, "{log:?}");
+        assert!(log[..2].iter().all(|l| l.starts_with("add")), "{log:?}");
+        assert!(log[2..].iter().all(|l| l.starts_with("remove")), "{log:?}");
+    }
+
+    #[test]
+    fn removing_app_inside_folder_restores_folder_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let apps = dir.path().join("apps");
+        let a = mk_exe(&apps, "a.exe");
+        let b = mk_exe(&apps, "b.exe");
+        let mut s = svc(dir.path());
+        s.settings_mut().entries.push(Entry {
+            kind: EntryKind::Folder,
+            path: apps.clone(),
+            mode: Mode::Blocked,
+            known_exes: vec![b.clone()],
+        });
+        s.settings_mut().entries.push(app_entry(&a, Mode::Allowed));
+        s.startup().unwrap();
+        assert_eq!(s.backend.rules.borrow().len(), 2); // only b
+        s.remove_entry(1).unwrap();
+        let rules = s.backend.rules.borrow();
+        assert_eq!(rules.len(), 4);
+        assert!(rules.iter().all(|r| r.spec.mode == Mode::Blocked));
+        assert!(rules
+            .iter()
+            .any(|r| path_key(&r.spec.app_path).ends_with("a.exe")));
+    }
+
+    #[test]
+    fn unscanned_but_existing_exe_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let apps = dir.path().join("apps");
+        let a = mk_exe(&apps, "a.exe");
+        let b = mk_exe(&apps, "b.exe");
+        let gone = apps.join("gone.exe");
+        let mut s = svc(dir.path());
+        s.settings_mut().entries.push(Entry {
+            kind: EntryKind::Folder,
+            path: apps.clone(),
+            mode: Mode::Blocked,
+            known_exes: vec![a.clone(), b.clone(), gone],
+        });
+        // A partial scan (as with an unreadable subdirectory) that misses b.
+        let partial = a.clone();
+        s.refresh_folders_with(|_| vec![partial.clone()]);
+        let keys: Vec<String> = s.entries()[0]
+            .known_exes
+            .iter()
+            .map(|p| path_key(p))
+            .collect();
+        assert_eq!(keys, vec![path_key(&a), path_key(&b)]);
     }
 
     #[test]

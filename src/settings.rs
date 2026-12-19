@@ -105,7 +105,15 @@ impl Settings {
         }
         let tmp = sibling(path, "tmp");
         let json = serde_json::to_string_pretty(self)?;
-        std::fs::write(&tmp, json).with_context(|| format!("writing {}", tmp.display()))?;
+        {
+            use std::io::Write;
+            // Flush to disk before the rename so a crash can't leave an empty file.
+            let mut f = std::fs::File::create(&tmp)
+                .with_context(|| format!("writing {}", tmp.display()))?;
+            f.write_all(json.as_bytes())
+                .and_then(|()| f.sync_all())
+                .with_context(|| format!("writing {}", tmp.display()))?;
+        }
         std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
         Ok(())
     }

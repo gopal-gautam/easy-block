@@ -4,7 +4,7 @@ Thanks for helping! Bug reports, ideas, docs and code are all welcome. Please fo
 
 ## Setup
 
-You need Windows, [Rust](https://rustup.rs/) 1.80+ (MSVC toolchain), and Git.
+You need Windows, [Rust](https://rustup.rs/) 1.95+ (MSVC toolchain), and Git.
 
 ```powershell
 git clone https://github.com/gopal-gautam/easy-block.git
