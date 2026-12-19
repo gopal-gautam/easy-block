@@ -9,7 +9,7 @@ use easy_block::firewall::com::ComFirewall;
 use easy_block::firewall::naming::rule_name;
 use easy_block::firewall::FirewallBackend;
 use easy_block::model::{Direction, Mode, RuleSpec};
-use easy_block::monitor::audit::{enable_logging, query_flags, restore_logging};
+use easy_block::monitor::audit::{enable_logging, query_flags, restore_logging, same_setting};
 use easy_block::monitor::blocked::{subscribe, BlockedLog};
 use easy_block::settings::AuditState;
 use std::path::PathBuf;
@@ -93,10 +93,11 @@ fn blocked_curl_is_logged_and_policy_restored() {
 
     drop(subscription);
     drop(restore);
-    assert_eq!(
-        query_flags().expect("query audit policy after restore"),
-        original,
-        "audit policy not restored"
+    // 0 and POLICY_AUDIT_EVENT_NONE (4) both mean "off".
+    let after = query_flags().expect("query audit policy after restore");
+    assert!(
+        same_setting(after, original),
+        "audit policy not restored: {after} vs original {original}"
     );
 
     let e = found.expect("no 5157 event for curl.exe within 10 s");

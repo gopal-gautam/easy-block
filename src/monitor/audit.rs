@@ -116,6 +116,12 @@ fn restore_value(prior: u32) -> u32 {
     }
 }
 
+/// True if two flag values mean the same auditing setting (`0` from the query and
+/// `POLICY_AUDIT_EVENT_NONE` both mean "no auditing").
+pub fn same_setting(a: u32, b: u32) -> bool {
+    restore_value(a) == restore_value(b)
+}
+
 /// Turns on failure auditing, remembering the prior setting. Does nothing if we already
 /// turned it on. On error `state` is unchanged. The caller saves settings afterwards.
 pub fn enable_logging(state: &mut AuditState) -> anyhow::Result<()> {
@@ -179,6 +185,17 @@ mod tests {
         assert_eq!(next_flags(2), 2);
         assert_eq!(next_flags(3), 3);
         assert_eq!(next_flags(0), 2); // "no auditing" as returned by the query
+    }
+
+    #[test]
+    fn equivalent_flags() {
+        // 0 (as queried) and NONE both mean "no auditing".
+        assert!(same_setting(0, 4));
+        assert!(same_setting(4, 0));
+        assert!(same_setting(3, 3));
+        assert!(!same_setting(0, 2));
+        assert!(!same_setting(4, 1));
+        assert!(!same_setting(1, 3));
     }
 
     #[test]

@@ -187,6 +187,9 @@ fn parse_ip(s: &str) -> Option<IpAddr> {
 
 /// Parses the XML of a 5157 event (as rendered by `EvtRenderEventXml`). `None` if it is
 /// another event, or the direction, remote address or remote port cannot be read.
+///
+/// In 5157 events `Source*` is always the local endpoint and `Dest*` the remote one,
+/// whatever the direction, so the remote is `DestAddress:DestPort` for both.
 pub fn parse_5157(xml: &str, map: &DeviceMap) -> Option<BlockedEvent> {
     let raw = read_event(xml)?;
     if raw.event_id != "5157" {
@@ -200,12 +203,8 @@ pub fn parse_5157(xml: &str, map: &DeviceMap) -> Option<BlockedEvent> {
         d if d.eq_ignore_ascii_case("outbound") => Direction::Outbound,
         _ => return None,
     };
-    let (address, port) = match direction {
-        Direction::Outbound => ("DestAddress", "DestPort"),
-        Direction::Inbound => ("SourceAddress", "SourcePort"),
-    };
-    let remote = parse_ip(field(address)?)?;
-    let remote_port = field(port)?.parse().ok()?;
+    let remote = parse_ip(field("DestAddress")?)?;
+    let remote_port = field("DestPort")?.parse().ok()?;
     let protocol = field("Protocol").and_then(|p| p.parse().ok()).unwrap_or(0);
     let time = utc_to_local(&raw.system_time, None).unwrap_or_else(|| raw.system_time.clone());
     Some(BlockedEvent {
@@ -559,9 +558,10 @@ mod tests {
         let e = parse_5157(INBOUND, &map()).expect("parsed");
         assert_eq!(e.app, Path::new(r"C:\program files\ezviz\studio.exe"));
         assert_eq!(e.direction, Direction::Inbound);
-        // Inbound: the remote side is the source.
+        // Source is the local listener (192.168.1.10:3333); Dest is the remote peer in
+        // both directions.
         assert_eq!(e.remote, "47.91.1.2".parse::<IpAddr>().unwrap());
-        assert_eq!(e.remote_port, 443);
+        assert_eq!(e.remote_port, 49218);
         assert_eq!(e.scope, Scope::Internet);
     }
 
