@@ -9,6 +9,9 @@ use crate::firewall::com::ComFirewall;
 use crate::service::Service;
 use crate::settings::default_dir;
 use crate::ui::apps_tab::{self, AppsTabState};
+use crate::ui::blocked_tab::{self, BlockedState};
+use crate::ui::connections_tab::{self, ConnectionsState};
+use crate::ui::settings_tab::{self, SettingsState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -56,6 +59,9 @@ pub struct EasyBlockApp {
     banners: Vec<Banner>,
     read_only: bool,
     apps: AppsTabState,
+    connections: ConnectionsState,
+    blocked: BlockedState,
+    settings: SettingsState,
     firewall_on: bool,
     firewall_checked: Instant,
 }
@@ -118,6 +124,9 @@ impl EasyBlockApp {
             banners,
             read_only,
             apps: AppsTabState::default(),
+            connections: ConnectionsState::default(),
+            blocked: BlockedState::default(),
+            settings: SettingsState::default(),
             firewall_on,
             firewall_checked: Instant::now(),
         }
@@ -170,6 +179,14 @@ impl eframe::App for EasyBlockApp {
         }
         ui.ctx().request_repaint_after(FIREWALL_REFRESH);
 
+        blocked_tab::startup(
+            &mut self.blocked,
+            self.service.as_mut(),
+            self.read_only,
+            ui.ctx(),
+            &mut self.banners,
+        );
+
         egui::Panel::top("tabs").show(ui, |ui| {
             ui.horizontal(|ui| {
                 for (tab, label) in Tab::ALL {
@@ -193,9 +210,24 @@ impl eframe::App for EasyBlockApp {
                 self.read_only,
                 &mut self.banners,
             ),
-            Tab::Connections | Tab::Blocked | Tab::Settings => {
-                ui.label("Coming soon");
+            Tab::Connections => {
+                connections_tab::show(ui, &mut self.connections, self.service.as_ref())
             }
+            Tab::Blocked => blocked_tab::show(
+                ui,
+                &mut self.blocked,
+                self.service.as_mut(),
+                self.read_only,
+                &mut self.banners,
+            ),
+            Tab::Settings => settings_tab::show(
+                ui,
+                &mut self.settings,
+                &mut self.blocked,
+                self.service.as_mut(),
+                self.read_only,
+                &mut self.banners,
+            ),
         });
     }
 }
