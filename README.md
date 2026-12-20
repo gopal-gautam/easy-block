@@ -18,6 +18,9 @@ Many apps talk to the internet behind your back. A typical example: an **EZVIZ**
 - **Add a single program, a whole folder, or pick a running app** from a list.
 - **Folder entries:** one setting covers every `.exe` in the folder (and subfolders); newly found programs get the folder's setting.
 - **Connections tab:** live view of which programs are talking to what (updates every second), marked *Home network*, *Internet*, or *This PC*. Programs set to Home only/Blocked that still have an internet connection are highlighted (usually the connection started before the rule; restart the app).
+- **Program icons and names** on the Apps tab and in the running-app picker, so you know which app you are blocking.
+- **Clear connection owners:** unknown connections say why (for example *System*), `svchost.exe` shows its Windows services, and you can filter by connection state.
+- **Right-click a program or connection** to open its file location, copy its path, or add it to Easy Block.
 - **Blocked tab (optional):** a log of connections Windows blocked, with Export to CSV.
 - **Easy undo:** one button removes every rule Easy Block created.
 - Uses only the built-in Windows Firewall. Easy Block never touches rules it didn't create.
@@ -59,7 +62,7 @@ The hash must match the line for that zip in `SHA256SUMS.txt`.
 
 ### Connections tab
 
-Shows current TCP/UDP connections per program. Filters: search, **Only managed apps**, **Only internet**. UDP is connectionless, so its remote address shows as "—".
+Shows current TCP/UDP connections per program. Filters: search, **State**, **Only managed apps**, **Only internet**. Right-click a row for **Open file location**, **Copy path** and **Add to Easy Block**. UDP is connectionless, so its remote address shows as "—".
 
 ### Blocked tab
 

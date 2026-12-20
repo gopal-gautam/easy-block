@@ -6,6 +6,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Program icons and names on the Apps tab and in the running-app picker, so you can tell apps apart at a glance.
+- Connections tab: connections with no known program now say why (for example *System* or *Access denied*), and `svchost.exe` rows show the Windows services running inside them.
+- Connections tab: **State** filter (for example Established only).
+- Right-click menu on connection and app rows: **Open file location**, **Copy path**, **Add to Easy Block**.
+- Easy Block now has its own app icon.
+- Developer tooling: dev-only `unelevated` build feature and `scripts/perf.ps1` to measure startup time, memory and idle CPU (see [docs/PERFORMANCE.md](docs/PERFORMANCE.md)).
+
 ## [0.1.0] - 2026-12-19
 
 ### Added

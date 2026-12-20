@@ -12,7 +12,7 @@ cargo build --release --features unelevated --target-dir target/unelevated
 powershell -File scripts/perf.ps1 -Exe target/unelevated/release/easy-block.exe
 ```
 
-Options: `-Entries 20 -Seconds 60 -Runs 7 -Warmup 1`. The script first does one discarded warm-up run (cold
+Options: `-Entries 20 -Seconds 60 -Runs 7 -Warmup 1 -StartTab connections` (`-StartTab apps` opens the Apps tab, where icons are shown). The script first does one discarded warm-up run (cold
 file cache and shader compile cause multi-second outliers), then the measured runs. It writes
 `settings.json` with `-Entries` Blocked apps (real exes from `C:\Windows\System32`) into a temporary data
 directory, opens the Connections tab, and reports per run, then:
@@ -25,7 +25,7 @@ If the startup spread (max − min) is over 300 ms it prints `startup unstable: 
 
 It never touches the real `%ProgramData%\EasyBlock`. Close other Easy Block instances first (single instance).
 
-## Budget (vs. the baseline, ≈20 entries, Connections tab open, 60 s)
+## Budget (vs. the baseline, ≈20 entries, 60 s, judged per start tab)
 
 - Startup to first window: **+100 ms max**, judged on the median, or on the minimum when the script
   reports "startup unstable"
@@ -36,4 +36,32 @@ It never touches the real `%ProgramData%\EasyBlock`. Close other Easy Block inst
 
 | Version | Date | Commit | Startup median / min (ms) | Working set (MB) | Idle CPU (%) | CPU | Windows |
 |---|---|---|---|---|---|---|---|
-| 0.1.0 baseline | 2026-12-20 | e54b36e | 440 / 408 | 331.6 | 0.082 | Intel Core i7-8700T (12 logical cores) | Windows 11 10.0.26300 |
+| 0.1.0 baseline, Connections | 2026-12-20 | e54b36e | 440 / 408 | 331.6 | 0.082 | Intel Core i7-8700T (12 logical cores) | Windows 11 10.0.26300 |
+
+### 0.2 (icons and connection details) vs. baseline
+
+Both builds were built with `--features unelevated` and measured back to back on the same machine with
+`-Entries 20 -Seconds 60` (1 warm-up + 7 runs). The baseline is commit 7174727 (0.1.0 code plus the perf
+harness, none of the new features); the 0.2 build is the tip of `feature/icons-and-details`. The Connections
+tab shows no icons, so the Apps tab is measured too, since that is where icons cost something.
+
+| Build | Start tab | Startup median / min (ms) | Working set (MB) | Idle CPU (%) |
+|---|---|---|---|---|
+| Baseline (7174727) | Connections | 360 / 340 | 331.8 | 0.100 |
+| 0.2 | Connections | 384 / 353 | 331.3 | 0.204 |
+| **Difference** | Connections | **+24** (budget +100) | **−0.5** (budget +15) | **+0.104 pp** (budget +0.5) |
+| Baseline (7174727) | Apps | 474 / 352 | 331.6 | 0.030 |
+| 0.2 | Apps | 382 / 361 | 338.7 | 0.035 |
+| **Difference** | Apps | **−92** (budget +100) | **+7.1** (budget +15) | **+0.005 pp** (budget +0.5) |
+
+All numbers are within budget. Notes:
+
+- The re-measured Connections baseline agrees with the 0.1.0 row above on working set (331.8 vs 331.6 MB)
+  and roughly on idle CPU (0.100 vs 0.082 %). Startup was faster this time (360 vs 440 ms); startup varies
+  with machine state from day to day, so compare builds only within one session.
+- The Apps-tab baseline startup is noisy (352–535 ms); its minimum (352) vs the 0.2 minimum (361) is the
+  fairer comparison: +9 ms.
+- Idle CPU on the Connections tab doubled in relative terms (0.10 → 0.20 %, i.e. 0.1 percentage point of
+  the whole 12-core machine). This is most likely the owner labels and the service list the poller now
+  builds, and it is well under the budget.
+- The icons cost about 7 MB of working set on the Apps tab (20 entries) and no measurable startup or CPU.

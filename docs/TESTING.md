@@ -54,6 +54,24 @@ Run in an elevated session on Windows with Windows Firewall on.
 - **Restore Windows logging setting** restores the saved audit setting.
 - **Open folder** opens `%ProgramData%\EasyBlock`.
 
+### Icons and right-click menus
+
+- Apps tab and **+ Pick running app…** show an icon and a friendly name per program; rows appear instantly and icons fill in a moment later.
+- Connections tab: filter by **State**; rows with no program say why instead of "unknown"; `svchost.exe` rows list services.
+- Right-click a row: **Open file location** opens Explorer with the file selected; **Copy path** and **Add to Easy Block** work.
+
 ### Not elevated
 
 If the manifest is bypassed, the app shows a read-only banner instead of changing anything.
+
+## The `unelevated` build (dev only)
+
+`cargo build --release --features unelevated --target-dir target/unelevated` builds Easy Block with an `asInvoker` manifest, so it starts from a normal shell without UAC. Started from a normal (non-elevated) shell it is read-only: it never changes firewall rules or audit policy, which makes it safe for looking at the UI and measuring performance. Never use it for a release; CI builds and releases use the normal admin build.
+
+Only this build reads two environment variables:
+
+- `EASY_BLOCK_DATA_DIR`: use this folder instead of `%ProgramData%\EasyBlock` (settings, log).
+- `EASY_BLOCK_START_TAB`: `apps` (default), `connections`, `blocked` or `settings`.
+
+`scripts/perf.ps1` uses both to measure startup, memory and idle CPU; see [PERFORMANCE.md](PERFORMANCE.md).
+Parameters: `-Exe` (required), `-Entries 20`, `-Seconds 60`, `-Runs 7`, `-Warmup 1`, `-StartTab connections|apps`.

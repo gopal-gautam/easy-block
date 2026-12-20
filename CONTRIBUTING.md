@@ -37,6 +37,19 @@ Add or update tests for behavior changes, and add a line under `## [Unreleased]`
 
 - All tests live in the library crate. The `easy-block` binary has `test = false` in `Cargo.toml` because its test harness would inherit the administrator manifest and fail to start without elevation. Keep logic in `src/lib.rs` modules, not `src/main.rs`.
 
+### Running the UI without administrator rights
+
+For UI work and performance checks, build the dev-only `unelevated` variant. It launches from a normal shell, is read-only when started from a normal shell (never changes the firewall) and must never be used for releases:
+
+```powershell
+cargo build --release --features unelevated --target-dir target/unelevated
+$env:EASY_BLOCK_DATA_DIR = "$env:TEMP\eb-dev"   # keep your real %ProgramData%\EasyBlock untouched
+$env:EASY_BLOCK_START_TAB = "connections"       # apps | connections | blocked | settings
+.\target\unelevated\release\easy-block.exe
+```
+
+Both variables exist only in this build. If your change could affect speed or memory, run `scripts/perf.ps1` (`-Exe`, `-Entries`, `-Seconds`, `-Runs`, `-Warmup`, `-StartTab`) before and after and compare with the budget in [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
+
 See [docs/TESTING.md](docs/TESTING.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Commit style

@@ -11,7 +11,8 @@ param(
     [int]$Entries = 20,
     [int]$Seconds = 60,
     [int]$Runs = 7,
-    [int]$Warmup = 1
+    [int]$Warmup = 1,
+    [ValidateSet('connections', 'apps')][string]$StartTab = 'connections'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -48,7 +49,7 @@ for ($run = 1; $run -le ($Warmup + $Runs); $run++) {
         [IO.File]::WriteAllText((Join-Path $dir 'settings.json'), $json, (New-Object Text.UTF8Encoding $false))
 
         $env:EASY_BLOCK_DATA_DIR = $dir
-        $env:EASY_BLOCK_START_TAB = 'connections'
+        $env:EASY_BLOCK_START_TAB = $StartTab
         $sw = [Diagnostics.Stopwatch]::StartNew()
         $proc = Start-Process -FilePath $Exe -PassThru
         $startup = $null

@@ -20,9 +20,12 @@ src/
   firewall/fake.rs      in-memory backend used by tests
   firewall/naming.rs    rule name / description encode and decode (the `easyblock:v1;` tag)
   monitor/connections.rs  GetExtendedTcpTable / UdpTable polling, pid -> exe path
+  monitor/process_info.rs  plain owner labels for connection rows, svchost service names (poller thread)
   monitor/blocked.rs    EvtSubscribe for Security event 5157, event XML parsing, device path -> DOS path
   monitor/audit.rs      query / enable / restore audit subcategory "Filtering Platform Connection"
   ui/apps_tab.rs  ui/connections_tab.rs  ui/blocked_tab.rs  ui/settings_tab.rs  ui/process_picker.rs
+  ui/icons.rs           program icons and names: one background loader thread, cache, textures made on the UI thread
+  ui/file_actions.rs    right-click actions: open file location, copy path, add to Easy Block (UI thread)
 ```
 
 ## Data flow: settings and the firewall
@@ -50,11 +53,13 @@ Safety guard: no rule is created with an empty or non-existent application path.
 ## Monitors
 
 - **Connections:** a background thread polls the TCP and UDP owner-PID tables every second and writes into an `Arc<Mutex<Vec<Connection>>>`; the UI reads it and the thread requests a repaint.
+- **Owner labels:** `monitor/process_info.rs` runs on the connection poller thread. Rows with no program path get a plain label (for example *System* or *Access denied*), and `svchost.exe` rows list the Windows services it hosts (the service list is refreshed at most every 10 s, not every poll).
+- **Icons:** `ui/icons.rs` never calls the shell on the UI thread. `IconCache::get` queues a path and returns at once; one worker thread reads the icon and the file description, and `IconCache::poll` turns the pixels into textures on the UI thread. Icons are requested only on the Apps tab and in the picker; each path is loaded once per session.
 - **Blocked:** when enabled, `monitor/audit.rs` saves the previous audit setting into settings.json and turns on failure auditing; `monitor/blocked.rs` subscribes to Security event 5157 using `EvtSubscribe` (callback delivery). Parsed events go into a bounded log (`Arc<Mutex<BlockedLog>>`, max 2,000 entries) shared with the UI.
 
 ## Threading
 
-The UI (egui/eframe) thread owns the `Service` and the COM firewall object (`ComFirewall` is not `Send`, so it is created on the UI thread). The only other threads are the connection poller and the Windows event-log callback thread; both communicate through shared mutex-protected buffers and `request_repaint`. No firewall changes happen off the UI thread.
+The UI (egui/eframe) thread owns the `Service` and the COM firewall object (`ComFirewall` is not `Send`, so it is created on the UI thread). The only other threads are the connection poller, the icon loader and the Windows event-log callback thread; both communicate through shared mutex-protected buffers and `request_repaint`. No firewall changes happen off the UI thread.
 
 ## Errors
 
