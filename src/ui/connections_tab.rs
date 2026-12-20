@@ -7,7 +7,9 @@ use egui_extras::{Column, TableBuilder};
 
 use crate::firewall::com::ComFirewall;
 use crate::model::{path_key, Mode};
-use crate::monitor::connections::{filter, is_leak, spawn_poller, ConnFilter, Connection, Proto};
+use crate::monitor::connections::{
+    filter, is_leak, spawn_poller, ConnFilter, Connection, Proto, StateFilter,
+};
 use crate::monitor::process_info::owner_label;
 use crate::service::Service;
 
@@ -62,6 +64,16 @@ pub fn show(
         );
         ui.checkbox(&mut state.filter.only_managed, "Only managed apps");
         ui.checkbox(&mut state.filter.only_internet, "Only internet");
+        egui::ComboBox::new("state_filter", "State")
+            .selected_text(state.filter.state.label())
+            .show_ui(ui, |ui| {
+                for s in StateFilter::ALL {
+                    let r = ui.selectable_value(&mut state.filter.state, s, s.label());
+                    if s == StateFilter::Other {
+                        r.on_hover_text("Other TCP states, and UDP (which has no state)");
+                    }
+                }
+            });
     });
     ui.separator();
 

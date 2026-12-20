@@ -290,12 +290,51 @@ pub fn spawn_poller(shared: Arc<Mutex<Vec<Connection>>>, repaint: impl Fn() + Se
     });
 }
 
+/// Connection-state choice in the Connections tab toolbar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StateFilter {
+    #[default]
+    All,
+    Established,
+    Listening,
+    Other,
+}
+
+impl StateFilter {
+    pub const ALL: [StateFilter; 4] = [
+        StateFilter::All,
+        StateFilter::Established,
+        StateFilter::Listening,
+        StateFilter::Other,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            StateFilter::All => "All states",
+            StateFilter::Established => "Established",
+            StateFilter::Listening => "Listening",
+            StateFilter::Other => "Other",
+        }
+    }
+
+    fn matches(self, c: &Connection) -> bool {
+        let tcp = c.proto == Proto::Tcp;
+        match self {
+            StateFilter::All => true,
+            StateFilter::Established => tcp && c.state == "Established",
+            StateFilter::Listening => tcp && c.state == "Listening",
+            StateFilter::Other => !tcp || (c.state != "Established" && c.state != "Listening"),
+        }
+    }
+}
+
 /// View filter for the Connections tab.
 #[derive(Debug, Clone, Default)]
 pub struct ConnFilter {
     pub text: String,
     pub only_managed: bool,
     pub only_internet: bool,
+    pub state: StateFilter,
 }
 
 fn managed_mode(c: &Connection, managed: &HashMap<String, Mode>) -> Option<Mode> {
@@ -317,6 +356,9 @@ pub fn filter<'a>(
                 return false;
             }
             if f.only_internet && c.scope != Some(Scope::Internet) {
+                return false;
+            }
+            if !f.state.matches(c) {
                 return false;
             }
             if needle.is_empty() {
@@ -344,6 +386,7 @@ pub fn filter<'a>(
                 || path.contains(&needle)
                 || ip.contains(&needle)
                 || label.contains(&needle)
+                || c.state.to_lowercase().contains(&needle)
         })
         .collect()
 }
@@ -403,6 +446,77 @@ mod tests {
         };
         assert_eq!(filter(&rows, &f("windows update"), &m).len(), 1);
         assert_eq!(filter(&rows, &f("closed connection"), &m).len(), 1);
+    }
+
+    fn state_rows() -> Vec<Connection> {
+        let mut udp = conn(r"C:\a\u.exe", "8.8.8.8:53", "Established");
+        udp.proto = Proto::Udp;
+        vec![
+            conn(r"C:\a\e.exe", "8.8.8.8:443", "Established"),
+            conn(r"C:\a\l.exe", "8.8.8.8:443", "Listening"),
+            conn(r"C:\a\t.exe", "8.8.8.8:443", "Time wait"),
+            udp,
+        ]
+    }
+
+    fn by_state(state: StateFilter) -> Vec<String> {
+        let rows = state_rows();
+        let f = ConnFilter {
+            state,
+            ..Default::default()
+        };
+        filter(&rows, &f, &HashMap::new())
+            .iter()
+            .map(|c| {
+                c.exe
+                    .as_ref()
+                    .unwrap()
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn state_filter_established_only_tcp_established() {
+        assert_eq!(by_state(StateFilter::Established), vec!["e.exe"]);
+    }
+
+    #[test]
+    fn state_filter_listening() {
+        assert_eq!(by_state(StateFilter::Listening), vec!["l.exe"]);
+    }
+
+    #[test]
+    fn state_filter_other_includes_udp_and_time_wait() {
+        assert_eq!(by_state(StateFilter::Other), vec!["t.exe", "u.exe"]);
+    }
+
+    #[test]
+    fn state_filter_all_keeps_everything() {
+        assert_eq!(by_state(StateFilter::All).len(), 4);
+    }
+
+    #[test]
+    fn search_matches_state_text() {
+        let rows = state_rows();
+        let f = ConnFilter {
+            text: "established".into(),
+            ..Default::default()
+        };
+        let out = filter(&rows, &f, &HashMap::new());
+        assert!(out.iter().any(|c| c.state == "Established"));
+    }
+
+    #[test]
+    fn state_filter_labels() {
+        assert_eq!(StateFilter::All.label(), "All states");
+        assert_eq!(StateFilter::Established.label(), "Established");
+        assert_eq!(StateFilter::Listening.label(), "Listening");
+        assert_eq!(StateFilter::Other.label(), "Other");
+        assert_eq!(StateFilter::ALL.len(), 4);
     }
 
     fn managed(exe: &str, mode: Mode) -> HashMap<String, Mode> {
