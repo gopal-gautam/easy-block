@@ -9,7 +9,7 @@ use crate::firewall::com::ComFirewall;
 use crate::model::Mode;
 use crate::service::Service;
 use crate::settings::EntryKind;
-use crate::ui::process_picker;
+use crate::ui::{file_actions, process_picker};
 
 /// The "Choose access" modal state: what is about to be added and with which mode.
 #[derive(Debug, Clone)]
@@ -71,6 +71,14 @@ fn mode_help(mode: Mode) -> &'static str {
         }
         Mode::Blocked => "No network access at all.",
     }
+}
+
+/// Right-click menu for an entry's name/path area: open its location, copy its path.
+/// For a folder entry, "Open file location" opens the folder itself.
+fn entry_context_menu(area: &egui::Response, path: &Path, banners: &mut Vec<Banner>) {
+    // The vertical block only senses hover; re-interact over its rect to catch right-clicks.
+    let area = area.interact(egui::Sense::click());
+    area.context_menu(|ui| file_actions::path_menu_items(ui, Some(path), banners));
 }
 
 enum Action {
@@ -149,19 +157,22 @@ pub fn show(
                 }
                 shown += 1;
                 ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(display_name(&entry.path)).strong());
-                            if service.is_missing(idx) {
-                                ui.label(
-                                    RichText::new("Missing")
-                                        .color(egui::Color32::from_rgb(200, 60, 40))
-                                        .small(),
-                                );
-                            }
-                        });
-                        ui.label(RichText::new(entry.path.display().to_string()).weak());
-                    });
+                    let name_area = ui
+                        .vertical(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(display_name(&entry.path)).strong());
+                                if service.is_missing(idx) {
+                                    ui.label(
+                                        RichText::new("Missing")
+                                            .color(egui::Color32::from_rgb(200, 60, 40))
+                                            .small(),
+                                    );
+                                }
+                            });
+                            ui.label(RichText::new(entry.path.display().to_string()).weak());
+                        })
+                        .response;
+                    entry_context_menu(&name_area, &entry.path, banners);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_enabled_ui(can_change, |ui| {
                             if ui

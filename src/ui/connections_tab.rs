@@ -1,10 +1,12 @@
 //! The Connections tab: what every program is talking to right now.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use eframe::egui::{self, Color32, RichText};
 use egui_extras::{Column, TableBuilder};
 
+use crate::app::{push_banner, Banner, BannerKind};
 use crate::firewall::com::ComFirewall;
 use crate::model::{path_key, Mode};
 use crate::monitor::connections::{
@@ -12,6 +14,8 @@ use crate::monitor::connections::{
 };
 use crate::monitor::process_info::owner_label;
 use crate::service::Service;
+use crate::ui::apps_tab::display_name;
+use crate::ui::file_actions;
 
 const LEAK_COLOR: Color32 = Color32::from_rgb(230, 80, 70);
 const UDP_REMOTE_HELP: &str = "UDP has no fixed remote address.";
@@ -47,14 +51,19 @@ fn proto_text(p: Proto) -> &'static str {
 pub fn show(
     ui: &mut egui::Ui,
     state: &mut ConnectionsState,
-    service: Option<&Service<ComFirewall>>,
+    service: Option<&mut Service<ComFirewall>>,
+    read_only: bool,
+    banners: &mut Vec<Banner>,
 ) {
     if !state.poller_started {
         state.poller_started = true;
         let ctx = ui.ctx().clone();
         spawn_poller(Arc::clone(&state.rows), move || ctx.request_repaint());
     }
-    let managed = service.map(|s| s.managed_modes()).unwrap_or_default();
+    let managed = service
+        .as_deref()
+        .map(|s| s.managed_modes())
+        .unwrap_or_default();
 
     ui.horizontal(|ui| {
         ui.add(
@@ -92,8 +101,11 @@ pub fn show(
     }
 
     let line = ui.text_style_height(&egui::TextStyle::Body) + 4.0;
+    // Add requests are applied after the table, so the rows lock is not held during the call.
+    let mut to_add: Option<(PathBuf, Mode)> = None;
     TableBuilder::new(ui)
         .striped(true)
+        .sense(egui::Sense::click())
         .resizable(true)
         .auto_shrink([false, false])
         .column(Column::initial(160.0).at_least(80.0).clip(true))
@@ -155,8 +167,33 @@ pub fn show(
                     None,
                 );
                 cell(&mut row, c.state.to_string(), None);
+                row.response().context_menu(|ui| {
+                    file_actions::path_menu_items(ui, c.exe.as_deref(), banners);
+                    let add = file_actions::add_menu_state(c.exe.as_deref(), &managed, read_only);
+                    if let (Some(m), Some(p)) = (file_actions::add_submenu(ui, &add), &c.exe) {
+                        to_add = Some((p.clone(), m));
+                    }
+                });
             });
         });
+    drop(rows);
+    drop(guard);
+
+    if let (Some((path, mode)), Some(service)) = (to_add, service) {
+        let name = display_name(&path);
+        match service.add_app(&path, mode) {
+            Ok(()) => push_banner(
+                banners,
+                BannerKind::Info,
+                format!("Added {name} as {}.", mode.label()),
+            ),
+            Err(e) => push_banner(
+                banners,
+                BannerKind::Error,
+                format!("Could not add {name}: {e}"),
+            ),
+        }
+    }
 }
 
 #[cfg(test)]

@@ -226,9 +226,13 @@ impl eframe::App for EasyBlockApp {
                 self.read_only,
                 &mut self.banners,
             ),
-            Tab::Connections => {
-                connections_tab::show(ui, &mut self.connections, self.service.as_ref())
-            }
+            Tab::Connections => connections_tab::show(
+                ui,
+                &mut self.connections,
+                self.service.as_mut(),
+                self.read_only,
+                &mut self.banners,
+            ),
             Tab::Blocked => blocked_tab::show(
                 ui,
                 &mut self.blocked,
