@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, ERROR_MORE_DATA};
@@ -15,6 +16,10 @@ use windows::Win32::System::Services::{
 };
 
 const SERVICE_REFRESH: Duration = Duration::from_secs(10);
+/// Most `EnumServicesStatusExW` calls in one enumeration (more-data rounds included).
+const MAX_ENUM_CALLS: u32 = 8;
+/// Set once the cap has been logged, so a busy machine logs it once per session.
+static CAP_LOGGED: AtomicBool = AtomicBool::new(false);
 
 /// Who owns a socket, as far as Easy Block can tell.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,7 +73,7 @@ pub fn owner_label(
             let Some(path) = exe else {
                 return ("Program has closed".into(), None);
             };
-            let mut text = crate::ui::apps_tab::display_name(path);
+            let mut text = crate::model::display_name(path);
             let mut hover = path.display().to_string();
             if text.eq_ignore_ascii_case("svchost.exe") && !services.is_empty() {
                 text = match services.len() {
@@ -166,7 +171,16 @@ fn enumerate_services() -> windows::core::Result<HashMap<u32, Vec<String>>> {
         let scm = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_ENUMERATE_SERVICE)?;
         let mut buf: Vec<u64> = vec![0; 64 * 1024 / 8];
         let mut resume = 0u32;
+        let mut calls = 0;
         let result = loop {
+            if calls == MAX_ENUM_CALLS {
+                // Services keep appearing between calls; keep what was gathered.
+                if !CAP_LOGGED.swap(true, Ordering::Relaxed) {
+                    log::warn!("service enumeration stopped after {MAX_ENUM_CALLS} calls");
+                }
+                break Ok(());
+            }
+            calls += 1;
             let bytes =
                 std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<u8>(), buf.len() * 8);
             let mut needed = 0u32;

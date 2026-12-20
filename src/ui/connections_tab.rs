@@ -1,6 +1,6 @@
 //! The Connections tab: what every program is talking to right now.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use eframe::egui::{self, Color32, RichText};
@@ -8,13 +8,12 @@ use egui_extras::{Column, TableBuilder};
 
 use crate::app::{push_banner, Banner, BannerKind};
 use crate::firewall::com::ComFirewall;
-use crate::model::{path_key, Mode};
+use crate::model::{display_name, path_key, Mode};
 use crate::monitor::connections::{
     filter, is_leak, spawn_poller, ConnFilter, Connection, Proto, StateFilter,
 };
 use crate::monitor::process_info::owner_label;
 use crate::service::Service;
-use crate::ui::apps_tab::display_name;
 use crate::ui::file_actions;
 
 const LEAK_COLOR: Color32 = Color32::from_rgb(230, 80, 70);
@@ -26,6 +25,36 @@ pub struct ConnectionsState {
     rows: Arc<Mutex<Vec<Connection>>>,
     poller_started: bool,
     filter: ConnFilter,
+    /// What the open right-click menu acts on, copied when the row was right-clicked.
+    /// The table ties an open menu to a row *index*, and the poller replaces the rows
+    /// every second, so the menu must never read the row that now sits at that index.
+    menu_target: Option<MenuTarget>,
+}
+
+/// The program a Connections right-click menu acts on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuTarget {
+    pub exe: Option<PathBuf>,
+    /// The App-column text, shown as the menu's header.
+    pub label: String,
+    pub pid: u32,
+}
+
+impl MenuTarget {
+    /// Copies what the menu needs from `c`, so later row changes cannot alter it.
+    pub fn capture(c: &Connection) -> Self {
+        let (label, _) = owner_label(&c.owner, c.exe.as_deref(), &c.services);
+        MenuTarget {
+            exe: c.exe.clone(),
+            label,
+            pid: c.pid,
+        }
+    }
+
+    /// The menu header: the label and the process id.
+    pub fn header(&self) -> String {
+        format!("{} (PID {})", self.label, self.pid)
+    }
 }
 
 /// Hover text for a connection that should have been stopped by the app's rule.
@@ -92,6 +121,7 @@ pub fn show(
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let rows = filter(&guard, &state.filter, &managed);
     if rows.is_empty() {
+        state.menu_target = None; // no row, so no open menu
         ui.label(if guard.is_empty() {
             "Loading connections…"
         } else {
@@ -103,6 +133,10 @@ pub fn show(
     let line = ui.text_style_height(&egui::TextStyle::Body) + 4.0;
     // Add requests are applied after the table, so the rows lock is not held during the call.
     let mut to_add: Option<(PathBuf, Mode)> = None;
+    let svc = service.as_deref();
+    let menu_target = &mut state.menu_target;
+    // Whether a menu was open, or a row right-clicked, this frame; else the copy is dropped.
+    let mut menu_alive = false;
     TableBuilder::new(ui)
         .striped(true)
         .sense(egui::Sense::click())
@@ -167,10 +201,29 @@ pub fn show(
                     None,
                 );
                 cell(&mut row, c.state.to_string(), None);
-                row.response().context_menu(|ui| {
-                    file_actions::path_menu_items(ui, c.exe.as_deref(), banners);
-                    let add = file_actions::add_menu_state(c.exe.as_deref(), &managed, read_only);
-                    if let (Some(m), Some(p)) = (file_actions::add_submenu(ui, &add), &c.exe) {
+                let response = row.response();
+                if response.secondary_clicked() {
+                    *menu_target = Some(MenuTarget::capture(c));
+                    menu_alive = true;
+                }
+                response.context_menu(|ui| {
+                    menu_alive = true;
+                    // Built only from the copy taken on right-click, never from `c`.
+                    let Some(target) = menu_target.as_ref() else {
+                        ui.close();
+                        return;
+                    };
+                    ui.add(
+                        egui::Label::new(RichText::new(target.header()).strong()).selectable(false),
+                    );
+                    ui.separator();
+                    file_actions::path_menu_items(ui, target.exe.as_deref(), banners);
+                    let add = file_actions::add_menu_state(
+                        target.exe.as_deref(),
+                        svc.map(|s| move |p: &Path| s.entry_mode_for(p)),
+                        read_only,
+                    );
+                    if let (Some(m), Some(p)) = (file_actions::add_submenu(ui, &add), &target.exe) {
                         to_add = Some((p.clone(), m));
                     }
                 });
@@ -178,6 +231,9 @@ pub fn show(
         });
     drop(rows);
     drop(guard);
+    if !menu_alive {
+        state.menu_target = None;
+    }
 
     if let (Some((path, mode)), Some(service)) = (to_add, service) {
         let name = display_name(&path);
@@ -224,6 +280,42 @@ mod tests {
             "This app is set to Home network only but still has an internet connection. It probably connected before the rule was added — restart the app."
         );
         assert!(leak_tooltip(Mode::Blocked).contains("set to Blocked but"));
+    }
+
+    #[test]
+    fn menu_target_is_a_copy_independent_of_the_row_index() {
+        let mut rows = [conn(Proto::Tcp, Some("8.8.8.8:443"))];
+        rows[0].pid = 42;
+        let target = MenuTarget::capture(&rows[0]);
+        // The poller replaces the rows: another program now sits at index 0.
+        rows[0] = Connection {
+            pid: 7,
+            exe: Some(PathBuf::from(r"C:\other\evil.exe")),
+            ..conn(Proto::Tcp, None)
+        };
+        assert_eq!(
+            target,
+            MenuTarget {
+                exe: Some(PathBuf::from(r"C:\a\cam.exe")),
+                label: "cam.exe".into(),
+                pid: 42,
+            }
+        );
+        assert_eq!(target.header(), "cam.exe (PID 42)");
+        assert_ne!(MenuTarget::capture(&rows[0]), target);
+    }
+
+    #[test]
+    fn menu_target_without_path_keeps_owner_label() {
+        let c = Connection {
+            pid: 4,
+            exe: None,
+            owner: Owner::System,
+            ..conn(Proto::Tcp, None)
+        };
+        let t = MenuTarget::capture(&c);
+        assert_eq!(t.exe, None);
+        assert_eq!(t.header(), "Windows (System) (PID 4)");
     }
 
     #[test]

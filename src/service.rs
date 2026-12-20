@@ -197,7 +197,12 @@ impl<B: FirewallBackend> Service<B> {
     }
 
     fn covered(&self, key: &str) -> bool {
-        self.settings.entries.iter().any(|e| {
+        self.covering_entry(key).is_some()
+    }
+
+    /// The first entry whose path is `key`, or a folder that lists `key`.
+    fn covering_entry(&self, key: &str) -> Option<&Entry> {
+        self.settings.entries.iter().find(|e| {
             path_key(&e.path) == key
                 || (e.kind == EntryKind::Folder && e.known_exes.iter().any(|x| path_key(x) == key))
         })
@@ -312,6 +317,13 @@ impl<B: FirewallBackend> Service<B> {
             .into_iter()
             .map(|s| (path_key(&s.app_path), s.mode))
             .collect()
+    }
+
+    /// The mode of the entry that covers `exe` (an App entry for it, or a folder that
+    /// lists it), Allowed included. The first matching entry wins, as in
+    /// [`desired_rules`]. `None` means `add_app` would accept it.
+    pub fn entry_mode_for(&self, exe: &Path) -> Option<Mode> {
+        self.covering_entry(&path_key(exe)).map(|e| e.mode)
     }
 
     /// Apply, then save; both are always attempted, apply's error wins.
@@ -745,6 +757,31 @@ mod tests {
         s.add_folder(&apps, Mode::Blocked).unwrap();
         let err = s.add_app(&inner, Mode::Blocked).unwrap_err();
         assert_eq!(err.to_string(), "Already in the list");
+    }
+
+    #[test]
+    fn entry_mode_for_includes_allowed_and_folder_exes() {
+        let dir = tempfile::tempdir().unwrap();
+        let allowed = mk_exe(dir.path(), "allowed.exe");
+        let blocked = mk_exe(dir.path(), "blocked.exe");
+        let apps = dir.path().join("apps");
+        let inner = mk_exe(&apps, "inner.exe");
+        let other = mk_exe(dir.path(), "other.exe");
+        let mut s = svc(dir.path());
+        s.add_app(&allowed, Mode::Allowed).unwrap();
+        s.add_app(&blocked, Mode::Blocked).unwrap();
+        s.add_folder(&apps, Mode::HomeOnly).unwrap();
+
+        let upper = PathBuf::from(allowed.to_string_lossy().to_uppercase());
+        assert_eq!(s.entry_mode_for(&upper), Some(Mode::Allowed));
+        assert_eq!(s.entry_mode_for(&blocked), Some(Mode::Blocked));
+        assert_eq!(s.entry_mode_for(&inner), Some(Mode::HomeOnly));
+        assert_eq!(s.entry_mode_for(&other), None);
+        // `managed_modes` still leaves Allowed out (the leak check relies on it).
+        assert!(!s.managed_modes().contains_key(&path_key(&allowed)));
+        // Whatever `entry_mode_for` reports, `add_app` refuses; `None`, it accepts.
+        assert!(s.add_app(&allowed, Mode::Blocked).is_err());
+        s.add_app(&other, Mode::Blocked).unwrap();
     }
 
     #[test]

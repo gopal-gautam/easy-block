@@ -6,7 +6,7 @@ use eframe::egui::{self, RichText};
 
 use crate::app::{push_banner, Banner, BannerKind};
 use crate::firewall::com::ComFirewall;
-use crate::model::Mode;
+use crate::model::{display_name, Mode};
 use crate::service::Service;
 use crate::settings::EntryKind;
 use crate::ui::icons::{IconCache, IconState, ICON_SLOT};
@@ -46,14 +46,6 @@ pub struct AppsTabState {
     confirm_remove: Option<(usize, String)>,
     /// Created on the first frame, when an `egui::Context` is at hand.
     icons: Option<IconCache>,
-}
-
-/// File or folder name of `path`, falling back to the whole path.
-pub fn display_name(path: &Path) -> String {
-    path.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| path.display().to_string())
 }
 
 /// Case-insensitive match of `query` against the name and the full path. Empty matches all.
@@ -484,22 +476,6 @@ fn show_confirm_remove(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn display_name_is_file_or_folder_name() {
-        assert_eq!(
-            display_name(Path::new(r"C:\Apps\Ezviz\ezviz.exe")),
-            "ezviz.exe"
-        );
-        assert_eq!(display_name(Path::new(r"C:\Apps\Ezviz")), "Ezviz");
-    }
-
-    #[test]
-    fn display_name_falls_back_to_full_path() {
-        assert_eq!(display_name(Path::new("")), "");
-        assert_eq!(display_name(Path::new("..")), "..");
-        assert_eq!(display_name(Path::new(r"C:\")), r"C:\");
-    }
 
     #[test]
     fn search_is_case_insensitive_on_name_and_path() {

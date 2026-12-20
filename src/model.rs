@@ -48,9 +48,33 @@ pub fn path_key(p: &Path) -> String {
         .to_string()
 }
 
+/// File or folder name of `path`, falling back to the whole path.
+pub fn display_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_name_is_file_or_folder_name() {
+        assert_eq!(
+            display_name(Path::new(r"C:\Apps\Ezviz\ezviz.exe")),
+            "ezviz.exe"
+        );
+        assert_eq!(display_name(Path::new(r"C:\Apps\Ezviz")), "Ezviz");
+    }
+
+    #[test]
+    fn display_name_falls_back_to_full_path() {
+        assert_eq!(display_name(Path::new("")), "");
+        assert_eq!(display_name(Path::new("..")), "..");
+        assert_eq!(display_name(Path::new(r"C:\")), r"C:\");
+    }
 
     #[test]
     fn path_key_normalises() {

@@ -8,13 +8,12 @@ use egui_extras::{Column, TableBuilder};
 
 use crate::app::{push_banner, Banner, BannerKind};
 use crate::firewall::com::ComFirewall;
-use crate::model::{path_key, Mode};
+use crate::model::{display_name, path_key, Mode};
 use crate::monitor::audit::{enable_logging, restore_logging};
 use crate::monitor::blocked::{
     direction_label, protocol_name, subscribe, BlockedEvent, BlockedLog, Subscription,
 };
 use crate::service::Service;
-use crate::ui::apps_tab::display_name;
 
 const ENABLE_WARNING: &str = "This turns on a Windows security-logging setting so Easy Block can see what the firewall blocks. It may add many entries to the Windows Security log. Turning it off here restores your previous setting.";
 const EMPTY_TEXT: &str =
