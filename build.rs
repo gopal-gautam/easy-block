@@ -11,4 +11,6 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/easy-block.rc");
     println!("cargo:rerun-if-changed=assets/easy-block.manifest");
     println!("cargo:rerun-if-changed=assets/easy-block-unelevated.manifest");
+    println!("cargo:rerun-if-changed=assets/icon/easy-block.ico");
+    println!("cargo:rerun-if-changed=assets/icon/easy-block-256.png");
 }

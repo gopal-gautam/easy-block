@@ -6,6 +6,9 @@
 1 24 "easy-block.manifest"
 #endif
 
+// Lowest icon ID, so Explorer and the taskbar use it.
+1 ICON "icon/easy-block.ico"
+
 VS_VERSION_INFO VERSIONINFO
 FILEVERSION 0,1,0,0
 PRODUCTVERSION 0,1,0,0

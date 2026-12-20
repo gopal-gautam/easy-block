@@ -48,10 +48,15 @@ pub fn native_options() -> eframe::NativeOptions {
     setup.instance_descriptor.backends =
         Backends::from_env().unwrap_or(Backends::DX12 | Backends::GL);
 
+    let icon =
+        eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon/easy-block-256.png"))
+            .expect("the bundled window icon is a valid PNG");
+
     let mut options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([900.0, 600.0])
-            .with_min_inner_size([700.0, 420.0]),
+            .with_min_inner_size([700.0, 420.0])
+            .with_icon(std::sync::Arc::new(icon)),
         ..Default::default()
     };
     options.wgpu_options.wgpu_setup = setup.into();
@@ -73,5 +78,14 @@ mod tests {
         assert!(!backends.contains(Backends::VULKAN));
         assert!(backends.contains(Backends::DX12));
         assert!(backends.contains(Backends::GL));
+    }
+
+    #[test]
+    fn native_options_has_window_icon() {
+        let icon = native_options()
+            .viewport
+            .icon
+            .expect("window icon should be set");
+        assert_eq!((icon.width, icon.height), (256, 256));
     }
 }
