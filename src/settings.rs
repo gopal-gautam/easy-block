@@ -56,6 +56,11 @@ impl Default for Settings {
 
 /// `%ProgramData%\EasyBlock` (falls back to `C:\ProgramData\EasyBlock`).
 pub fn default_dir() -> PathBuf {
+    // Dev-only (unelevated build): lets the perf script use a throwaway directory.
+    #[cfg(feature = "unelevated")]
+    if let Some(dir) = std::env::var_os("EASY_BLOCK_DATA_DIR").filter(|d| !d.is_empty()) {
+        return PathBuf::from(dir);
+    }
     let base = std::env::var_os("ProgramData")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));

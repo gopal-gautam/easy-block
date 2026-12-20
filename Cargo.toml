@@ -21,6 +21,10 @@ path = "src/main.rs"
 # without elevation; all tests live in the library.
 test = false
 
+[features]
+# Dev-only: asInvoker manifest plus EASY_BLOCK_DATA_DIR / EASY_BLOCK_START_TAB, for perf measurement.
+unelevated = []
+
 [dependencies]
 eframe = "0.38"
 egui_extras = { version = "0.38", default-features = false }

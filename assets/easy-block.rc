@@ -1,6 +1,10 @@
 #define VS_VERSION_INFO 1
 
+#ifdef UNELEVATED
+1 24 "easy-block-unelevated.manifest"
+#else
 1 24 "easy-block.manifest"
+#endif
 
 VS_VERSION_INFO VERSIONINFO
 FILEVERSION 0,1,0,0

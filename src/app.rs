@@ -51,6 +51,17 @@ pub fn push_banner(banners: &mut Vec<Banner>, kind: BannerKind, text: impl Into<
     });
 }
 
+/// Maps a tab name (case-insensitive) to a `Tab`; anything unknown or missing is `Apps`.
+#[cfg(any(test, feature = "unelevated"))]
+pub fn start_tab_from(value: Option<&str>) -> Tab {
+    match value.map(str::to_ascii_lowercase).as_deref() {
+        Some("connections") => Tab::Connections,
+        Some("blocked") => Tab::Blocked,
+        Some("settings") => Tab::Settings,
+        _ => Tab::Apps,
+    }
+}
+
 const FIREWALL_REFRESH: Duration = Duration::from_secs(5);
 
 pub struct EasyBlockApp {
@@ -118,8 +129,13 @@ impl EasyBlockApp {
         }
 
         let firewall_on = service.as_ref().is_some_and(|s| s.firewall_enabled());
+        // Dev-only (unelevated build): lets the perf script open a chosen tab.
+        #[cfg(feature = "unelevated")]
+        let tab = start_tab_from(std::env::var("EASY_BLOCK_START_TAB").ok().as_deref());
+        #[cfg(not(feature = "unelevated"))]
+        let tab = Tab::Apps;
         EasyBlockApp {
-            tab: Tab::Apps,
+            tab,
             service,
             banners,
             read_only,
@@ -229,5 +245,20 @@ impl eframe::App for EasyBlockApp {
                 &mut self.banners,
             ),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn start_tab_parses_names() {
+        assert_eq!(start_tab_from(Some("connections")), Tab::Connections);
+        assert_eq!(start_tab_from(Some("Apps")), Tab::Apps);
+        assert_eq!(start_tab_from(Some("BLOCKED")), Tab::Blocked);
+        assert_eq!(start_tab_from(Some("Settings")), Tab::Settings);
+        assert_eq!(start_tab_from(None), Tab::Apps);
+        assert_eq!(start_tab_from(Some("nonsense")), Tab::Apps);
     }
 }
