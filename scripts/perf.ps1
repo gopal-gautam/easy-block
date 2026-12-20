@@ -10,7 +10,8 @@ param(
     [Parameter(Mandatory = $true)][string]$Exe,
     [int]$Entries = 20,
     [int]$Seconds = 60,
-    [int]$Runs = 3
+    [int]$Runs = 7,
+    [int]$Warmup = 1
 )
 
 $ErrorActionPreference = 'Stop'
@@ -29,7 +30,8 @@ $exes = @(Get-ChildItem 'C:\Windows\System32' -Filter *.exe -File | Select-Objec
 if ($exes.Count -lt $Entries) { throw "Only $($exes.Count) exes in System32; need $Entries." }
 
 $results = @()
-for ($run = 1; $run -le $Runs; $run++) {
+for ($run = 1; $run -le ($Warmup + $Runs); $run++) {
+    $isWarmup = $run -le $Warmup
     $dir = Join-Path ([IO.Path]::GetTempPath()) ("easy-block-perf-" + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $dir | Out-Null
     $proc = $null
@@ -71,16 +73,21 @@ for ($run = 1; $run -le $Runs; $run++) {
         $cpuPct = ($cpu1 - $cpu0) / ($cpuWindow * $cores) * 100
 
         $r = [pscustomobject]@{ Run = $run; StartupMs = [math]::Round($startup, 0); WorkingSetMB = [math]::Round($wsMb, 1); IdleCpuPct = [math]::Round($cpuPct, 3) }
-        $results += $r
-        "Run {0}: startup {1} ms, working set {2} MB, idle CPU {3} %" -f $r.Run, $r.StartupMs, $r.WorkingSetMB, $r.IdleCpuPct
+        $label = if ($isWarmup) { "Warm-up (discarded)" } else { "Run $($run - $Warmup)" }
+        if (-not $isWarmup) { $results += $r }
+        "{0}: startup {1} ms, working set {2} MB, idle CPU {3} %" -f $label, $r.StartupMs, $r.WorkingSetMB, $r.IdleCpuPct
     }
     finally {
         # Wait for exit: the single-instance mutex must be free before the next run starts.
-        if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force; $proc.WaitForExit(10000) | Out-Null }
+        if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force; $proc.WaitForExit(10000) | Out-Null; Start-Sleep -Seconds 2 }
         Remove-Item Env:EASY_BLOCK_DATA_DIR, Env:EASY_BLOCK_START_TAB -ErrorAction SilentlyContinue
         Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
     }
 }
 
-"Median: startup {0} ms, working set {1} MB, idle CPU {2} %  ({3} entries, {4} s, {5} runs, {6} logical cores)" -f `
-    (Get-Median $results.StartupMs), (Get-Median $results.WorkingSetMB), (Get-Median $results.IdleCpuPct), $Entries, $Seconds, $Runs, $cores
+$startups = [double[]]@($results.StartupMs)
+$minStartup = ($startups | Measure-Object -Minimum).Minimum
+$spread = ($startups | Measure-Object -Maximum).Maximum - $minStartup
+"Median: startup {0} ms (min {1} ms), working set {2} MB, idle CPU {3} %  ({4} entries, {5} s, {6} measured runs + {7} warm-up, {8} logical cores)" -f `
+    (Get-Median $startups), $minStartup, (Get-Median $results.WorkingSetMB), (Get-Median $results.IdleCpuPct), $Entries, $Seconds, $Runs, $Warmup, $cores
+if ($spread -gt 300) { "startup unstable: spread $spread ms $([char]0x2014) compare minimums" }
