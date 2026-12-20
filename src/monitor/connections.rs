@@ -4,12 +4,13 @@
 //! executable path, and labels every remote address by scope.
 
 use crate::model::{path_key, Mode};
+use crate::monitor::process_info::{classify_owner, owner_label, process_names, Owner, ServiceMap};
 use crate::net::ranges::{classify, Scope};
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::core::PWSTR;
 use windows::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, NO_ERROR};
 use windows::Win32::NetworkManagement::IpHelper::{
@@ -40,6 +41,10 @@ pub struct Connection {
     pub state: &'static str,
     /// `None` when there is no remote address.
     pub scope: Option<Scope>,
+    /// Why the row has (or lacks) a program path.
+    pub owner: Owner,
+    /// Windows services hosted by this process (sorted display names; svchost mostly).
+    pub services: Vec<String>,
 }
 
 /// Caches PID → executable path lookups (including failures).
@@ -181,6 +186,8 @@ pub fn snapshot(cache: &mut ProcessCache) -> anyhow::Result<Vec<Connection>> {
             remote,
             state,
             scope: remote.map(|r| classify(r.ip())),
+            owner: Owner::Exited,
+            services: Vec::new(),
         });
     };
 
@@ -238,17 +245,39 @@ pub fn snapshot(cache: &mut ProcessCache) -> anyhow::Result<Vec<Connection>> {
     cache.retain_pids(&live);
     for c in &mut rows {
         c.exe = cache.path_for(c.pid);
+        c.owner = classify_owner(c.pid, c.exe.as_deref(), None);
     }
     Ok(rows)
+}
+
+/// Fills in `Protected` names for path-less rows and the services of each process.
+/// Toolhelp is queried only when some row has no path.
+fn annotate(rows: &mut [Connection], services: &mut ServiceMap) {
+    services.refresh_if_stale(Instant::now());
+    let names = rows
+        .iter()
+        .any(|c| c.owner == Owner::Exited)
+        .then(process_names);
+    for c in rows {
+        if c.owner == Owner::Exited {
+            let name = names.as_ref().and_then(|n| n.get(&c.pid));
+            c.owner = classify_owner(c.pid, c.exe.as_deref(), name.map(String::as_str));
+        }
+        if c.exe.is_some() {
+            c.services = services.names_for(c.pid).to_vec();
+        }
+    }
 }
 
 /// Refreshes `shared` once a second on a background thread and calls `repaint` after each update.
 pub fn spawn_poller(shared: Arc<Mutex<Vec<Connection>>>, repaint: impl Fn() + Send + 'static) {
     std::thread::spawn(move || {
         let mut cache = ProcessCache::new();
+        let mut services = ServiceMap::new();
         loop {
             match snapshot(&mut cache) {
-                Ok(rows) => {
+                Ok(mut rows) => {
+                    annotate(&mut rows, &mut services);
                     if let Ok(mut guard) = shared.lock() {
                         *guard = rows;
                     }
@@ -308,7 +337,13 @@ pub fn filter<'a>(
                 .remote
                 .map(|r| r.ip().to_string().to_lowercase())
                 .unwrap_or_default();
-            name.contains(&needle) || path.contains(&needle) || ip.contains(&needle)
+            let label = owner_label(&c.owner, c.exe.as_deref(), &c.services)
+                .0
+                .to_lowercase();
+            name.contains(&needle)
+                || path.contains(&needle)
+                || ip.contains(&needle)
+                || label.contains(&needle)
         })
         .collect()
 }
@@ -343,7 +378,31 @@ mod tests {
             remote: Some(r),
             state,
             scope: Some(classify(r.ip())),
+            owner: Owner::Program,
+            services: Vec::new(),
         }
+    }
+
+    #[test]
+    fn search_matches_owner_label() {
+        let mut svc = conn(
+            r"C:\Windows\System32\svchost.exe",
+            "8.8.8.8:443",
+            "Established",
+        );
+        svc.services = vec!["Windows Update".into()];
+        let mut closed = conn(r"C:\x.exe", "8.8.8.8:443", "Time wait");
+        closed.exe = None;
+        closed.pid = 0;
+        closed.owner = Owner::ClosedConnection;
+        let rows = vec![svc, closed];
+        let m = HashMap::new();
+        let f = |t: &str| ConnFilter {
+            text: t.into(),
+            ..Default::default()
+        };
+        assert_eq!(filter(&rows, &f("windows update"), &m).len(), 1);
+        assert_eq!(filter(&rows, &f("closed connection"), &m).len(), 1);
     }
 
     fn managed(exe: &str, mode: Mode) -> HashMap<String, Mode> {

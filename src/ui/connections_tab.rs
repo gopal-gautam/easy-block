@@ -8,8 +8,8 @@ use egui_extras::{Column, TableBuilder};
 use crate::firewall::com::ComFirewall;
 use crate::model::{path_key, Mode};
 use crate::monitor::connections::{filter, is_leak, spawn_poller, ConnFilter, Connection, Proto};
+use crate::monitor::process_info::owner_label;
 use crate::service::Service;
-use crate::ui::apps_tab::display_name;
 
 const LEAK_COLOR: Color32 = Color32::from_rgb(230, 80, 70);
 const UDP_REMOTE_HELP: &str = "UDP has no fixed remote address.";
@@ -129,12 +129,8 @@ pub fn show(
                             }
                         });
                     };
-                let name = c
-                    .exe
-                    .as_ref()
-                    .map_or_else(|| "(unknown)".to_string(), |p| display_name(p));
-                let full = c.exe.as_ref().map(|p| p.display().to_string());
-                cell(&mut row, name, full.as_deref());
+                let (name, tip) = owner_label(&c.owner, c.exe.as_deref(), &c.services);
+                cell(&mut row, name, tip.as_deref());
                 cell(&mut row, c.pid.to_string(), None);
                 cell(&mut row, proto_text(c.proto).into(), None);
                 cell(&mut row, c.local.to_string(), None);
@@ -154,6 +150,7 @@ pub fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::monitor::process_info::Owner;
     use crate::net::ranges::Scope;
     use std::path::PathBuf;
 
@@ -166,6 +163,8 @@ mod tests {
             remote: remote.map(|r| r.parse().unwrap()),
             state: "Established",
             scope: Some(Scope::Internet),
+            owner: Owner::Program,
+            services: Vec::new(),
         }
     }
 
