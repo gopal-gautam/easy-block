@@ -4,13 +4,18 @@
 //! returns at once; the worker thread reads the icon and the version-info
 //! description, sends the pixels back and asks for a repaint, and
 //! [`IconCache::poll`] turns them into textures on the UI thread.
+//!
+//! The shell answers `E_PENDING` while another thread is extracting the same icon.
+//! The worker retries that a few times before it sends a result, so a passing clash
+//! is never cached as "no icon".
 
 use crate::model::path_key;
 use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use windows::core::HSTRING;
+use std::time::Duration;
+use windows::core::{HRESULT, HSTRING};
 use windows::Win32::Foundation::SIZE;
 use windows::Win32::Graphics::Gdi::{
     DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER,
@@ -163,18 +168,60 @@ fn query_value<'a>(data: &'a [u8], sub_block: &str, unit: usize) -> Option<&'a [
     data.get(start..end)
 }
 
-/// The shell's icon for `path` at `ICON_PX`, as premultiplied RGBA.
+/// `GetImage` returns this while another thread is extracting the same icon. It is
+/// transient: asking again a moment later succeeds. (Defined here because the windows
+/// crate only exports it from the URL-moniker module.)
+const E_PENDING: HRESULT = HRESULT(0x8000_000A_u32 as i32);
+/// Attempts at `GetImage` while it reports `E_PENDING`, and the wait between them. Only
+/// the loader thread waits; the UI keeps showing an empty slot meanwhile.
+const PENDING_ATTEMPTS: u32 = 5;
+const PENDING_DELAY: Duration = Duration::from_millis(30);
+
+/// Calls `attempt` until it gives anything but `E_PENDING`, at most `attempts` times,
+/// sleeping `delay` between calls. Returns the last result.
+fn retry_while_pending<T>(
+    attempts: u32,
+    delay: Duration,
+    mut attempt: impl FnMut() -> windows::core::Result<T>,
+) -> windows::core::Result<T> {
+    let mut left = attempts.max(1);
+    loop {
+        let result = attempt();
+        left -= 1;
+        match result {
+            Err(e) if e.code() == E_PENDING && left > 0 => std::thread::sleep(delay),
+            other => return other,
+        }
+    }
+}
+
+/// The shell's icon for `path` at `ICON_PX`, as premultiplied RGBA. Retries while the
+/// shell reports the icon as still being extracted by another thread.
 fn shell_icon(path: &Path) -> Option<Vec<u8>> {
     let name = HSTRING::from(path);
-    // SAFETY: `name` is a valid wide string; no bind context.
-    let factory: IShellItemImageFactory =
-        unsafe { SHCreateItemFromParsingName(&name, None::<&IBindCtx>) }.ok()?;
     let size = SIZE {
         cx: ICON_PX as i32,
         cy: ICON_PX as i32,
     };
-    // SAFETY: `factory` is a live COM object; we own the returned bitmap.
-    let bitmap = OwnedBitmap(unsafe { factory.GetImage(size, SIIGBF_ICONONLY) }.ok()?);
+    let result = retry_while_pending(PENDING_ATTEMPTS, PENDING_DELAY, || {
+        // SAFETY: `name` is a valid wide string; no bind context.
+        let factory: IShellItemImageFactory =
+            unsafe { SHCreateItemFromParsingName(&name, None::<&IBindCtx>) }?;
+        // SAFETY: `factory` is a live COM object; we own the returned bitmap.
+        unsafe { factory.GetImage(size, SIIGBF_ICONONLY) }.map(OwnedBitmap)
+    });
+    let bitmap = match result {
+        Ok(bitmap) => bitmap,
+        Err(e) => {
+            if e.code() == E_PENDING {
+                log::debug!(
+                    "icon of {} still pending after {PENDING_ATTEMPTS} attempts",
+                    path.display()
+                );
+            }
+            return None;
+        }
+    };
     let bgra = bitmap.bgra()?;
     Some(bgra_to_rgba(&bgra))
 }
@@ -450,15 +497,70 @@ mod tests {
     fn get_borrows_and_queues_once() {
         let ctx = egui::Context::default();
         let mut cache = IconCache::new(&ctx);
-        let path = PathBuf::from(r"C:\Windows\explorer.exe");
+        // A path that does not exist, so the real worker this starts never asks the
+        // shell for an icon another test is loading at the same time.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Not-Here.exe");
+        let same = PathBuf::from(path.to_string_lossy().to_uppercase());
         // No `poll`, so the result is never applied and the row stays Loading.
         assert!(matches!(cache.get(&path), IconState::Loading));
-        assert!(matches!(
-            cache.get(Path::new(r"c:\WINDOWS\Explorer.exe")),
-            IconState::Loading
-        ));
+        assert!(matches!(cache.get(&same), IconState::Loading));
         assert_eq!(cache.entries.len(), 1);
         assert_eq!(cache.description(&path), None);
+    }
+
+    #[test]
+    fn pending_is_retried_until_it_resolves() {
+        let mut calls = 0;
+        let result = retry_while_pending(5, Duration::ZERO, || {
+            calls += 1;
+            if calls < 3 {
+                Err(E_PENDING.into())
+            } else {
+                Ok(calls)
+            }
+        });
+        assert_eq!(result.unwrap(), 3);
+        assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn pending_retries_stop_at_the_limit() {
+        let mut calls = 0;
+        let result: windows::core::Result<()> = retry_while_pending(5, Duration::ZERO, || {
+            calls += 1;
+            Err(E_PENDING.into())
+        });
+        assert_eq!(result.unwrap_err().code(), E_PENDING);
+        assert_eq!(calls, 5);
+    }
+
+    #[test]
+    fn other_errors_are_not_retried() {
+        let mut calls = 0;
+        let result: windows::core::Result<()> = retry_while_pending(5, Duration::ZERO, || {
+            calls += 1;
+            Err(windows::Win32::Foundation::E_FAIL.into())
+        });
+        assert!(result.is_err());
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn concurrent_loads_of_one_icon_all_succeed() {
+        // Several threads extracting the same icon at once is what made `GetImage`
+        // return E_PENDING; every one of them must still get the icon.
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    let _com = Apartment::enter();
+                    shell_icon(Path::new(r"C:\Windows\explorer.exe")).map(|rgba| rgba.len())
+                })
+            })
+            .collect();
+        for t in threads {
+            assert_eq!(t.join().unwrap(), Some(ICON_BYTES));
+        }
     }
 
     #[test]
