@@ -74,4 +74,4 @@ Only this build reads two environment variables:
 - `EASY_BLOCK_START_TAB`: `apps` (default), `connections`, `blocked` or `settings`.
 
 `scripts/perf.ps1` uses both to measure startup, memory and idle CPU; see [PERFORMANCE.md](PERFORMANCE.md).
-Parameters: `-Exe` (required), `-Entries 20`, `-Seconds 60`, `-Runs 7`, `-Warmup 1`, `-StartTab connections|apps`.
+Parameters: `-Exe` (required), `-Entries 20`, `-Seconds 60`, `-Runs 7`, `-Warmup 1`, `-StartTab apps|connections|blocked|settings` (default `connections`).

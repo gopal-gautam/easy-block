@@ -12,10 +12,12 @@ cargo build --release --features unelevated --target-dir target/unelevated
 powershell -File scripts/perf.ps1 -Exe target/unelevated/release/easy-block.exe
 ```
 
-Options: `-Entries 20 -Seconds 60 -Runs 7 -Warmup 1 -StartTab connections` (`-StartTab apps` opens the Apps tab, where icons are shown). The script first does one discarded warm-up run (cold
-file cache and shader compile cause multi-second outliers), then the measured runs. It writes
-`settings.json` with `-Entries` Blocked apps (real exes from `C:\Windows\System32`) into a temporary data
-directory, opens the Connections tab, and reports per run, then:
+Options: `-Entries 20 -Seconds 60 -Runs 7 -Warmup 1 -StartTab connections`. `-StartTab` is one of
+`apps`, `connections` (the default), `blocked` or `settings`; `apps` is where icons are shown. The script
+first does one discarded warm-up run (cold file cache and shader compile cause multi-second outliers), then
+the measured runs. It writes `settings.json` with `-Entries` Blocked apps (real exes from
+`C:\Windows\System32`) into a temporary data directory, opens the `-StartTab` tab, and reports per run,
+then:
 
 - **startup ms**: launch until the titled "Easy Block" window exists (polled every 10 ms); median and min;
 - **working set MB**: after `-Seconds`; median;
@@ -59,8 +61,10 @@ All numbers are within budget. Notes:
 - The re-measured Connections baseline agrees with the 0.1.0 row above on working set (331.8 vs 331.6 MB)
   and roughly on idle CPU (0.100 vs 0.082 %). Startup was faster this time (360 vs 440 ms); startup varies
   with machine state from day to day, so compare builds only within one session.
-- The Apps-tab baseline startup is noisy (352–535 ms); its minimum (352) vs the 0.2 minimum (361) is the
-  fairer comparison: +9 ms.
+- Startup is judged on the median (the script did not print "startup unstable" for any of these sets).
+  The Apps-tab baseline startup was noisy (352–535 ms, a spread under the 300 ms threshold), which is why
+  its median is higher than the 0.2 build's. For reference, the minimums differ by +9 ms (352 vs 361),
+  also well within the budget.
 - Idle CPU on the Connections tab doubled in relative terms (0.10 → 0.20 %, i.e. 0.1 percentage point of
   the whole 12-core machine). This is most likely the owner labels and the service list the poller now
   builds, and it is well under the budget.

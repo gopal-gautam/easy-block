@@ -12,7 +12,7 @@ param(
     [int]$Seconds = 60,
     [int]$Runs = 7,
     [int]$Warmup = 1,
-    [ValidateSet('connections', 'apps')][string]$StartTab = 'connections'
+    [ValidateSet('apps', 'connections', 'blocked', 'settings')][string]$StartTab = 'connections'
 )
 
 $ErrorActionPreference = 'Stop'

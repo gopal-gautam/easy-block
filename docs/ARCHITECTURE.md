@@ -54,12 +54,14 @@ Safety guard: no rule is created with an empty or non-existent application path.
 
 - **Connections:** a background thread polls the TCP and UDP owner-PID tables every second and writes into an `Arc<Mutex<Vec<Connection>>>`; the UI reads it and the thread requests a repaint.
 - **Owner labels:** `monitor/process_info.rs` runs on the connection poller thread. Rows with no program path get a plain label (for example *System* or *Access denied*), and `svchost.exe` rows list the Windows services it hosts (the service list is refreshed at most every 10 s, not every poll).
-- **Icons:** `ui/icons.rs` never calls the shell on the UI thread. `IconCache::get` queues a path and returns at once; one worker thread reads the icon and the file description, and `IconCache::poll` turns the pixels into textures on the UI thread. Icons are requested only on the Apps tab and in the picker; each path is loaded once per session.
+- **Icons:** `ui/icons.rs` never calls the shell on the UI thread. `IconCache::get` queues a path and returns at once; one worker thread reads the icon and the file description, and `IconCache::poll` turns the pixels into textures on the UI thread. Icons are requested only on the Apps tab and in the picker. Each path is queued once per session, and its result is kept for the session. The shell answers `E_PENDING` while another thread is extracting the same icon; the worker retries that up to 5 times, 30 ms apart, before it sends the result, so a passing clash is not cached as "no icon" (only the worker waits; the row shows an empty slot meanwhile).
 - **Blocked:** when enabled, `monitor/audit.rs` saves the previous audit setting into settings.json and turns on failure auditing; `monitor/blocked.rs` subscribes to Security event 5157 using `EvtSubscribe` (callback delivery). Parsed events go into a bounded log (`Arc<Mutex<BlockedLog>>`, max 2,000 entries) shared with the UI.
 
 ## Threading
 
-The UI (egui/eframe) thread owns the `Service` and the COM firewall object (`ComFirewall` is not `Send`, so it is created on the UI thread). The only other threads are the connection poller, the icon loader and the Windows event-log callback thread; both communicate through shared mutex-protected buffers and `request_repaint`. No firewall changes happen off the UI thread.
+The UI (egui/eframe) thread owns the `Service` and the COM firewall object (`ComFirewall` is not `Send`, so it is created on the UI thread). There are three other threads: the connection poller, the icon loader and the Windows event-log callback thread. The poller and the event-log thread write into shared mutex-protected buffers; the icon loader takes requests and sends results over channels. All three call `request_repaint` when there is something new. No firewall changes happen off the UI thread.
+
+The right-click actions in `ui/file_actions.rs` run on the UI thread: *Open file location* checks that the file still exists (one stat per click) and spawns `explorer.exe` without waiting for it.
 
 ## Errors
 
