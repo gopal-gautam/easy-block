@@ -43,7 +43,6 @@ pub struct ProgramInfo {
 }
 
 /// The cached state of one program's icon and name.
-#[derive(Clone)]
 pub enum IconState {
     /// Queued or being read on the worker thread.
     Loading,
@@ -61,6 +60,13 @@ pub enum IconState {
 /// A missing or unreadable file, including one deleted while loading, gives `None`
 /// for both parts.
 pub fn load_program_info(path: &Path) -> ProgramInfo {
+    if path.is_dir() {
+        // Folder entries show the folder's shell icon; they have no version info.
+        return ProgramInfo {
+            rgba: shell_icon(path),
+            description: None,
+        };
+    }
     if !path.is_file() {
         return ProgramInfo {
             rgba: None,
@@ -375,8 +381,10 @@ impl IconCache {
         }
     }
 
-    /// The icon and name of `path`, queuing it on first sight. Never blocks.
-    pub fn get(&mut self, path: &Path) -> IconState {
+    /// The icon and name of `path`, queuing it on first sight. Never blocks, and
+    /// borrows the cached state instead of cloning it (a clone of a texture handle
+    /// takes locks, and this runs for every visible row on every frame).
+    pub fn get(&mut self, path: &Path) -> &IconState {
         let key = path_key(path);
         if queue_once(&mut self.entries, path)
             && self
@@ -387,7 +395,15 @@ impl IconCache {
             // The worker is gone; do not leave the row loading forever.
             self.entries.insert(key.clone(), IconState::Failed);
         }
-        self.entries.get(&key).cloned().unwrap_or(IconState::Failed)
+        self.entries.entry(key).or_insert(IconState::Failed)
+    }
+
+    /// The description of `path` if it has already loaded. Never queues anything.
+    pub fn description(&self, path: &Path) -> Option<&str> {
+        match self.entries.get(&path_key(path)) {
+            Some(IconState::Ready { description, .. }) => description.as_deref(),
+            _ => None,
+        }
     }
 }
 
@@ -428,6 +444,30 @@ mod tests {
         assert!(info.description.is_none());
         assert!(file_description(&missing).is_none());
         assert!(shell_icon(&missing).is_none());
+    }
+
+    #[test]
+    fn get_borrows_and_queues_once() {
+        let ctx = egui::Context::default();
+        let mut cache = IconCache::new(&ctx);
+        let path = PathBuf::from(r"C:\Windows\explorer.exe");
+        // No `poll`, so the result is never applied and the row stays Loading.
+        assert!(matches!(cache.get(&path), IconState::Loading));
+        assert!(matches!(
+            cache.get(Path::new(r"c:\WINDOWS\Explorer.exe")),
+            IconState::Loading
+        ));
+        assert_eq!(cache.entries.len(), 1);
+        assert_eq!(cache.description(&path), None);
+    }
+
+    #[test]
+    fn folder_has_icon_but_no_description() {
+        let _com = Apartment::enter();
+        let dir = tempfile::tempdir().unwrap();
+        let info = load_program_info(dir.path());
+        assert!(info.rgba.is_some(), "a folder has a shell icon");
+        assert!(info.description.is_none());
     }
 
     #[test]

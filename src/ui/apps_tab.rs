@@ -9,6 +9,7 @@ use crate::firewall::com::ComFirewall;
 use crate::model::Mode;
 use crate::service::Service;
 use crate::settings::EntryKind;
+use crate::ui::icons::{IconCache, IconState, ICON_SLOT};
 use crate::ui::{file_actions, process_picker};
 
 /// The "Choose access" modal state: what is about to be added and with which mode.
@@ -43,6 +44,8 @@ pub struct AppsTabState {
     picker: Option<PickerState>,
     /// (entry index, display name) awaiting remove confirmation.
     confirm_remove: Option<(usize, String)>,
+    /// Created on the first frame, when an `egui::Context` is at hand.
+    icons: Option<IconCache>,
 }
 
 /// File or folder name of `path`, falling back to the whole path.
@@ -55,12 +58,71 @@ pub fn display_name(path: &Path) -> String {
 
 /// Case-insensitive match of `query` against the name and the full path. Empty matches all.
 pub fn matches_search(path: &Path, query: &str) -> bool {
+    matches_search_described(path, None, query)
+}
+
+/// Like [`matches_search`], and also matches the program's description when known.
+pub fn matches_search_described(path: &Path, description: Option<&str>, query: &str) -> bool {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
         return true;
     }
     display_name(path).to_lowercase().contains(&q)
         || path.to_string_lossy().to_lowercase().contains(&q)
+        || description.is_some_and(|d| d.to_lowercase().contains(&q))
+}
+
+/// The title of a list row. Folders always use the folder name; apps use their
+/// description when they have one, else the file name.
+pub fn row_title(path: &Path, description: Option<&str>, kind: EntryKind) -> String {
+    match (kind, description) {
+        (EntryKind::App, Some(d)) => d.to_string(),
+        _ => display_name(path),
+    }
+}
+
+/// The rows of a list of `total` equal rows (height `row_h` including spacing) that
+/// intersect a viewport of height `viewport_h` scrolled by `scroll_offset`.
+pub fn visible_range(
+    scroll_offset: f32,
+    viewport_h: f32,
+    row_h: f32,
+    total: usize,
+) -> std::ops::Range<usize> {
+    if total == 0 || row_h <= 0.0 {
+        return 0..0;
+    }
+    let start = (scroll_offset.max(0.0) / row_h).floor() as usize;
+    let end = (((scroll_offset.max(0.0) + viewport_h.max(0.0)) / row_h).ceil() as usize).min(total);
+    start.min(end)..end
+}
+
+/// Height of a picker row, without spacing.
+const PICKER_ROW_H: f32 = 36.0;
+
+/// The icon of a row, or an empty slot of the same size while it loads, if it
+/// failed, or if the program has no icon. Never waits.
+fn icon_slot(ui: &mut egui::Ui, state: &IconState) {
+    let size = egui::vec2(ICON_SLOT, ICON_SLOT);
+    match state {
+        IconState::Ready {
+            texture: Some(texture),
+            ..
+        } => {
+            ui.add(egui::Image::new((texture.id(), size)));
+        }
+        _ => {
+            ui.allocate_space(size);
+        }
+    }
+}
+
+/// The description of a loaded program, if it has one.
+fn state_description(state: &IconState) -> Option<&str> {
+    match state {
+        IconState::Ready { description, .. } => description.as_deref(),
+        _ => None,
+    }
 }
 
 fn mode_help(mode: Mode) -> &'static str {
@@ -98,6 +160,8 @@ pub fn show(
         return;
     };
     let can_change = !read_only;
+    let icons = state.icons.get_or_insert_with(|| IconCache::new(ui.ctx()));
+    icons.poll();
 
     ui.horizontal(|ui| {
         ui.add_enabled_ui(can_change, |ui| {
@@ -156,11 +220,14 @@ pub fn show(
                     continue;
                 }
                 shown += 1;
+                let info = icons.get(&entry.path);
+                let title = row_title(&entry.path, state_description(info), entry.kind);
                 ui.horizontal(|ui| {
+                    icon_slot(ui, info);
                     let name_area = ui
                         .vertical(|ui| {
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new(display_name(&entry.path)).strong());
+                                ui.label(RichText::new(title).strong());
                                 if service.is_missing(idx) {
                                     ui.label(
                                         RichText::new("Missing")
@@ -240,7 +307,7 @@ pub fn show(
 }
 
 fn show_picker(ctx: &egui::Context, state: &mut AppsTabState) {
-    let Some(picker) = state.picker.as_mut() else {
+    let (Some(picker), Some(icons)) = (state.picker.as_mut(), state.icons.as_mut()) else {
         return;
     };
     let mut chosen: Option<PathBuf> = None;
@@ -253,19 +320,64 @@ fn show_picker(ctx: &egui::Context, state: &mut AppsTabState) {
                 .hint_text("Search…")
                 .desired_width(f32::INFINITY),
         );
+        // Filter first. Only descriptions that have already loaded can match;
+        // programs still loading match on name and path.
+        let searching = !picker.search.trim().is_empty();
+        let filtered: Vec<&PathBuf> = picker
+            .programs
+            .iter()
+            .filter(|p| {
+                !searching || matches_search_described(p, icons.description(p), &picker.search)
+            })
+            .collect();
+        let step = PICKER_ROW_H + ui.spacing().item_spacing.y;
         egui::ScrollArea::vertical()
             .max_height(320.0)
-            .show(ui, |ui| {
-                for p in picker
-                    .programs
-                    .iter()
-                    .filter(|p| matches_search(p, &picker.search))
-                {
-                    let text = format!("{}   {}", display_name(p), p.display());
-                    if ui.selectable_label(false, text).clicked() {
-                        chosen = Some(p.clone());
+            .show_viewport(ui, |ui, viewport| {
+                ui.set_height(
+                    (step * filtered.len() as f32 - ui.spacing().item_spacing.y).max(0.0),
+                );
+                // Only visible rows are drawn, so only they ask for an icon.
+                let range = visible_range(viewport.min.y, viewport.height(), step, filtered.len());
+                let top = ui.max_rect().top() + range.start as f32 * step;
+                let rect = egui::Rect::from_x_y_ranges(
+                    ui.max_rect().x_range(),
+                    top..=top + range.len() as f32 * step,
+                );
+                ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                    ui.skip_ahead_auto_ids(range.start); // consistent ids while scrolling
+                    for p in &filtered[range] {
+                        let info = icons.get(p);
+                        let title = row_title(p, state_description(info), EntryKind::App);
+                        let (row, response) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), PICKER_ROW_H),
+                            egui::Sense::click(),
+                        );
+                        if response.hovered() {
+                            ui.painter().rect_filled(
+                                row,
+                                3.0,
+                                ui.visuals().widgets.hovered.weak_bg_fill,
+                            );
+                        }
+                        let mut row_ui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(row)
+                                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                        );
+                        icon_slot(&mut row_ui, info);
+                        row_ui.vertical(|ui| {
+                            ui.add(egui::Label::new(RichText::new(title).strong()).truncate());
+                            ui.add(
+                                egui::Label::new(RichText::new(p.display().to_string()).weak())
+                                    .truncate(),
+                            );
+                        });
+                        if response.clicked() {
+                            chosen = Some((*p).clone());
+                        }
                     }
-                }
+                });
             });
         if ui.button("Cancel").clicked() {
             close = true;
@@ -397,5 +509,54 @@ mod tests {
         assert!(matches_search(p, "ezviz.EXE"));
         assert!(matches_search(p, "program files"));
         assert!(!matches_search(p, "chrome"));
+    }
+
+    #[test]
+    fn search_also_matches_the_description() {
+        let p = Path::new(r"C:\Tools\x64\app.exe");
+        assert!(!matches_search(p, "camera"));
+        assert!(matches_search_described(
+            p,
+            Some("EZVIZ Camera Studio"),
+            "camera"
+        ));
+        assert!(matches_search_described(p, None, "app.exe"));
+        assert!(!matches_search_described(p, None, "camera"));
+    }
+
+    #[test]
+    fn row_title_prefers_description_for_apps() {
+        let p = Path::new(r"C:\Apps\Ezviz\ezviz.exe");
+        assert_eq!(
+            row_title(p, Some("EZVIZ Studio"), EntryKind::App),
+            "EZVIZ Studio"
+        );
+    }
+
+    #[test]
+    fn row_title_folder_uses_folder_name() {
+        let p = Path::new(r"C:\Apps\Ezviz");
+        assert_eq!(row_title(p, Some("Whatever"), EntryKind::Folder), "Ezviz");
+        assert_eq!(row_title(p, None, EntryKind::Folder), "Ezviz");
+    }
+
+    #[test]
+    fn row_title_falls_back_to_file_name() {
+        let p = Path::new(r"C:\Apps\Ezviz\ezviz.exe");
+        assert_eq!(row_title(p, None, EntryKind::App), "ezviz.exe");
+    }
+
+    #[test]
+    fn picker_requests_only_visible_rows() {
+        assert_eq!(visible_range(0.0, 360.0, 36.0, 500), 0..10);
+        // A partly visible row counts as visible.
+        assert_eq!(visible_range(18.0, 360.0, 36.0, 500), 0..11);
+        // Scrolled to the bottom: the end is clamped to the list.
+        assert_eq!(visible_range(17_900.0, 360.0, 36.0, 500), 497..500);
+        // Short and empty lists.
+        assert_eq!(visible_range(0.0, 360.0, 36.0, 3), 0..3);
+        assert_eq!(visible_range(0.0, 360.0, 36.0, 0), 0..0);
+        // Scrolled past the end after the list shrank.
+        assert_eq!(visible_range(99_999.0, 360.0, 36.0, 5), 5..5);
     }
 }
